@@ -340,11 +340,13 @@ func (ConfChangeType) EnumDescriptor() ([]byte, []int) {
 }
 
 type Entry struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Term          *uint64                `protobuf:"varint,2,opt,name=Term" json:"Term,omitempty"`
-	Index         *uint64                `protobuf:"varint,3,opt,name=Index" json:"Index,omitempty"`
-	Type          *EntryType             `protobuf:"varint,1,opt,name=Type,enum=raftpb.EntryType" json:"Type,omitempty"`
-	Data          []byte                 `protobuf:"bytes,4,opt,name=Data" json:"Data,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Term  *uint64                `protobuf:"varint,2,opt,name=Term" json:"Term,omitempty"`
+	Index *uint64                `protobuf:"varint,3,opt,name=Index" json:"Index,omitempty"`
+	Type  *EntryType             `protobuf:"varint,1,opt,name=Type,enum=raftpb.EntryType" json:"Type,omitempty"`
+	Data  []byte                 `protobuf:"bytes,4,opt,name=Data" json:"Data,omitempty"`
+	// Canonicalized is set on log entries that were made from stage entries.
+	Canonicalized *bool `protobuf:"varint,5,opt,name=Canonicalized" json:"Canonicalized,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -405,6 +407,13 @@ func (x *Entry) GetData() []byte {
 		return x.Data
 	}
 	return nil
+}
+
+func (x *Entry) GetCanonicalized() bool {
+	if x != nil && x.Canonicalized != nil {
+		return *x.Canonicalized
+	}
+	return false
 }
 
 // StageEntry is an entry that a proleptor replicates before it becomes leader.
@@ -1133,12 +1142,13 @@ var File_raft_proto protoreflect.FileDescriptor
 const file_raft_proto_rawDesc = "" +
 	"\n" +
 	"\n" +
-	"raft.proto\x12\x06raftpb\"l\n" +
+	"raft.proto\x12\x06raftpb\"\x92\x01\n" +
 	"\x05Entry\x12\x12\n" +
 	"\x04Term\x18\x02 \x01(\x04R\x04Term\x12\x14\n" +
 	"\x05Index\x18\x03 \x01(\x04R\x05Index\x12%\n" +
 	"\x04Type\x18\x01 \x01(\x0e2\x11.raftpb.EntryTypeR\x04Type\x12\x12\n" +
-	"\x04Data\x18\x04 \x01(\fR\x04Data\"\x80\x01\n" +
+	"\x04Data\x18\x04 \x01(\fR\x04Data\x12$\n" +
+	"\rCanonicalized\x18\x05 \x01(\bR\rCanonicalized\"\x80\x01\n" +
 	"\n" +
 	"StageEntry\x12\x12\n" +
 	"\x04term\x18\x01 \x01(\x04R\x04term\x12\x10\n" +
