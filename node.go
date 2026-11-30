@@ -79,6 +79,16 @@ type Ready struct {
 	// Messages slice.
 	Entries []*pb.Entry
 
+	// StageEntries specifies the stage entries to be saved to stable storage
+	// BEFORE Messages are sent. It is only used with Config.ProleptorOf.
+	StageEntries []*pb.StageEntry
+
+	// StageDropThrough, if not zero, specifies that the stage entries of all
+	// terms up to it may be deleted from stable storage, since they are now
+	// committed log entries. The stage entries of a term must be deleted
+	// atomically.
+	StageDropThrough uint64
+
 	// Snapshot specifies the snapshot to be saved to stable storage.
 	//
 	// If async storage writes are enabled, this field does not need to be acted

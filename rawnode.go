@@ -141,6 +141,8 @@ func (rn *RawNode) readyWithoutAccept() Ready {
 
 	rd := Ready{
 		Entries:          r.raftLog.nextUnstableEnts(),
+		StageEntries:     r.nextUnstableStageEntries(),
+		StageDropThrough: r.stageDroppable(),
 		CommittedEntries: r.raftLog.nextCommittedEnts(rn.applyUnstableEntries()),
 		Messages:         r.msgs,
 	}
@@ -158,7 +160,7 @@ func (rn *RawNode) readyWithoutAccept() Ready {
 	if len(r.readStates) != 0 {
 		rd.ReadStates = r.readStates
 	}
-	rd.MustSync = MustSync(r.hardState(), rn.prevHardSt, len(rd.Entries))
+	rd.MustSync = MustSync(r.hardState(), rn.prevHardSt, len(rd.Entries)+len(rd.StageEntries))
 
 	if rn.asyncStorageWrites {
 		// If async storage writes are enabled, enqueue messages to
@@ -428,6 +430,8 @@ func (rn *RawNode) acceptReady(rd Ready) {
 	rn.raft.msgs = nil
 	rn.raft.msgsAfterAppend = nil
 	rn.raft.raftLog.acceptUnstable()
+	rn.raft.acceptStageEntries(len(rd.StageEntries))
+	rn.raft.dropStages(rd.StageDropThrough)
 	if len(rd.CommittedEntries) > 0 {
 		ents := rd.CommittedEntries
 		index := ents[len(ents)-1].GetIndex()
@@ -461,6 +465,9 @@ func (rn *RawNode) HasReady() bool {
 		return true
 	}
 	if r.raftLog.hasNextUnstableEnts() || r.raftLog.hasNextCommittedEnts(rn.applyUnstableEntries()) {
+		return true
+	}
+	if r.hasNextUnstableStageEntries() || r.stageDroppable() != 0 {
 		return true
 	}
 	if len(r.readStates) != 0 {

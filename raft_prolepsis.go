@@ -1,0 +1,564 @@
+package raft
+
+import (
+	"bytes"
+	"maps"
+	"slices"
+
+	"go.etcd.io/raft/v3/quorum"
+	pb "go.etcd.io/raft/v3/raftpb"
+	"go.etcd.io/raft/v3/tracker"
+)
+
+// StageStorage is implemented by a Storage that persists stage entries. Without
+// it, stage entries are lost on restart.
+type StageStorage interface {
+	// StageEntries returns all persisted stage entries.
+	StageEntries() ([]*pb.StageEntry, error)
+}
+
+// prolepsis is the state of the raft struct that only Prolepsis uses.
+type prolepsis struct {
+	proleptorOf func(term uint64) uint64
+
+	// stageEntries holds the stage entries of this server in the order they
+	// were added. The entries before stageEntriesOffered were handed to the
+	// application.
+	stageEntries        []*pb.StageEntry
+	stageEntriesOffered int
+	// stageDropped is the highest term through which stage entries have been
+	// dropped.
+	stageDropped uint64
+
+	// stageMatchSeq[j] is the largest seq of stage entry that j has accepted.
+	stageMatchSeq map[uint64]uint64
+	// stageSent[j] is the largest seq of stage entry sent to j.
+	stageSent map[uint64]uint64
+	// voterStageEntries[j] holds the stage entries j reported in its vote
+	// response.
+	voterStageEntries map[uint64][]*pb.StageEntry
+
+	// proposalBuf holds client requests that reached the next proleptor before
+	// it can stage them. proposalClock counts ticks; requests older than
+	// 2*electionTimeout ticks are not staged.
+	proposalBuf     []bufferedProposal
+	proposalClock   uint64
+	proposalBufSize int
+}
+
+type bufferedProposal struct {
+	data []byte
+	at   uint64
+}
+
+// defaultMaxBufferedProposals is used when Config.MaxBufferedProposals is 0.
+const defaultMaxBufferedProposals = 1024
+
+func (r *raft) initProlepsis(c *Config) {
+	r.proleptorOf = c.ProleptorOf
+	r.proposalBufSize = c.MaxBufferedProposals
+	if r.proposalBufSize == 0 {
+		r.proposalBufSize = defaultMaxBufferedProposals
+	}
+	r.resetElectionStage()
+	if c.ProleptorOf == nil {
+		return
+	}
+	entries, err := c.Storage.(StageStorage).StageEntries()
+	if err != nil {
+		panic(err)
+	}
+	r.stageEntries = entries
+	r.stageEntriesOffered = len(entries)
+}
+
+func (r *raft) resetElectionStage() {
+	r.stageMatchSeq = map[uint64]uint64{}
+	r.stageSent = map[uint64]uint64{}
+	r.voterStageEntries = map[uint64][]*pb.StageEntry{}
+}
+
+// prolepsisEnabled reports whether Prolepsis is configured and the
+// configuration is not joint; the super-quorum is not defined for a joint
+// configuration.
+func (r *raft) prolepsisEnabled() bool {
+	return r.proleptorOf != nil && len(r.trk.Config.Voters[1]) == 0
+}
+
+func (r *raft) voterIDs() idSet { return r.trk.Voters.IDs() }
+
+func (r *raft) logView() logView { return raftLogView{r.raftLog} }
+
+// isProleptorForNextTerm reports whether this server campaigns as a proleptor
+// instead of as a candidate when its election timeout elapses.
+func (r *raft) isProleptorForNextTerm() bool {
+	return r.prolepsisEnabled() && r.state == StateFollower && r.proleptorOf(r.Term+1) == r.id
+}
+
+func (r *raft) pastStageEntries(term uint64) []*pb.StageEntry {
+	return pastStageEntries(r.id, r.stageEntries, term, r.proleptorOf)
+}
+
+// reportedStageEntries returns the stage entries to attach to a response to a
+// vote request of the given type and term.
+func (r *raft) reportedStageEntries(voteMsg pb.MessageType, term uint64) []*pb.StageEntry {
+	if voteMsg != pb.MsgVote || !r.prolepsisEnabled() {
+		return nil
+	}
+	return r.pastStageEntries(term)
+}
+
+func (r *raft) recordReportedStageEntries(m *pb.Message) {
+	if r.state != StateCandidate || !r.prolepsisEnabled() {
+		return
+	}
+	r.voterStageEntries[m.GetFrom()] = unionStageEntries(r.voterStageEntries[m.GetFrom()], m.GetStageEntries())
+}
+
+// nextUnstableStageEntries returns the stage entries that the application has
+// not yet persisted.
+func (r *raft) nextUnstableStageEntries() []*pb.StageEntry {
+	return slices.Clone(r.stageEntries[r.stageEntriesOffered:])
+}
+
+func (r *raft) acceptStageEntries(n int) { r.stageEntriesOffered += n }
+
+func (r *raft) hasNextUnstableStageEntries() bool {
+	return r.stageEntriesOffered < len(r.stageEntries)
+}
+
+// stageDroppable returns the highest term up to which the stage entries are no
+// longer needed, or 0. The stage entries of a term are no longer needed once
+// their canonical form is a committed and stable prefix of the log. The current
+// term never qualifies, since a proleptor keeps adding stage entries to it.
+func (r *raft) stageDroppable() uint64 {
+	var best uint64
+	for term := range r.stageTerms() {
+		if term <= r.stageDropped || term >= r.Term {
+			continue
+		}
+		last := lastLogIfCanonicalized(latestStageEntry(stageEntriesOfTerm(r.stageEntries, term)))
+		l := r.logView()
+		if last.index <= r.raftLog.committed && last.index < r.raftLog.unstable.offset && l.termAt(last.index) == term && l.canonicalizedAt(last.index) {
+			best = max(best, term)
+		}
+	}
+	if best == 0 {
+		return 0
+	}
+	for i, e := range r.stageEntries {
+		if e.GetTerm() <= best && i >= r.stageEntriesOffered {
+			return 0
+		}
+	}
+	return best
+}
+
+func (r *raft) stageTerms() map[uint64]struct{} {
+	terms := map[uint64]struct{}{}
+	for _, e := range r.stageEntries {
+		terms[e.GetTerm()] = struct{}{}
+	}
+	return terms
+}
+
+// dropStages removes the stage entries of terms up to term.
+func (r *raft) dropStages(term uint64) {
+	if term <= r.stageDropped {
+		return
+	}
+	kept := r.stageEntries[:0:0]
+	for _, e := range r.stageEntries {
+		if e.GetTerm() > term {
+			kept = append(kept, e)
+		}
+	}
+	r.stageEntriesOffered -= len(r.stageEntries) - len(kept)
+	r.stageEntries = kept
+	r.stageDropped = term
+}
+
+func (r *raft) addStageEntry(e *pb.StageEntry) {
+	if !containsStageEntry(r.stageEntries, e) {
+		r.stageEntries = append(r.stageEntries, e)
+	}
+}
+
+func (r *raft) becomeProleptor() {
+	if r.state == StateLeader {
+		panic("invalid transition [leader -> proleptor]")
+	}
+	r.step = stepProleptor
+	r.reset(r.Term + 1)
+	r.resetElectionStage()
+	r.tick = r.tickProleptor
+	r.state = StateProleptor
+	r.logger.Infof("%x became proleptor at term %d", r.id, r.Term)
+}
+
+// campaignProleptor makes this server the proleptor of the next term and asks
+// every voter for leadership.
+func (r *raft) campaignProleptor() {
+	r.becomeProleptor()
+	term := r.Term
+	last := lastLog(r.logView())
+	ids := slices.Sorted(maps.Keys(r.trk.Voters.IDs()))
+	for _, id := range ids {
+		if id == r.id {
+			// The proleptor votes for itself only if its log passes the same
+			// check against its past stage entries that a voter applies.
+			grant := isLastLogReadyForNewStage(last, r.pastStageEntries(term))
+			if grant {
+				r.Vote = r.id
+			}
+			r.send(&pb.Message{To: new(id), Term: new(term), Type: pb.MsgRequestLeadershipResp.Enum(), Reject: new(!grant)})
+			continue
+		}
+		r.logger.Infof("%x [logterm: %d, index: %d] sent %s request to %x at term %d",
+			r.id, last.term, last.index, pb.MsgRequestLeadership, id, term)
+		r.send(&pb.Message{
+			To: new(id), Term: new(term), Type: pb.MsgRequestLeadership.Enum(),
+			Index: new(last.index), LogTerm: new(last.term), LogCanonicalized: new(last.canonicalized),
+		})
+	}
+}
+
+func (r *raft) tickProleptor() {
+	r.heartbeatElapsed++
+	if r.heartbeatElapsed >= r.heartbeatTimeout {
+		r.heartbeatElapsed = 0
+		r.trk.Visit(func(id uint64, _ *tracker.Progress) {
+			r.resendStageApp(id)
+		})
+	}
+	r.tickElection()
+}
+
+func stepProleptor(r *raft, m *pb.Message) error {
+	switch m.GetType() {
+	case pb.MsgProp:
+		return r.proposeStage(m)
+	case pb.MsgApp:
+		r.becomeFollower(m.GetTerm(), m.GetFrom())
+		r.handleAppendEntries(m)
+	case pb.MsgHeartbeat:
+		r.becomeFollower(m.GetTerm(), m.GetFrom())
+		r.handleHeartbeat(m)
+	case pb.MsgSnap:
+		r.becomeFollower(m.GetTerm(), m.GetFrom())
+		r.handleSnapshot(m)
+	case pb.MsgRequestLeadershipResp:
+		gr, rj, res := r.poll(m.GetFrom(), m.GetType(), !m.GetReject())
+		r.logger.Infof("%x has received %d %s votes and %d vote rejections", r.id, gr, m.GetType(), rj)
+		r.flushProposalBuffer()
+		switch res {
+		case quorum.VoteWon:
+			r.becomeLeaderFromProleptor()
+			r.bcastAppend()
+		case quorum.VoteLost:
+			r.becomeFollower(r.Term, None)
+		}
+	case pb.MsgStageAppResp:
+		r.handleStageAppResp(m)
+		r.sendStageApp(m.GetFrom())
+	case pb.MsgTimeoutNow:
+		r.logger.Debugf("%x [term %d state %v] ignored MsgTimeoutNow from %x", r.id, r.Term, r.state, m.GetFrom())
+	}
+	return nil
+}
+
+// nextProleptor returns the proleptor of the next term, or None when
+// Prolepsis is disabled.
+func (r *raft) nextProleptor() uint64 {
+	if !r.prolepsisEnabled() {
+		return None
+	}
+	return r.proleptorOf(r.Term + 1)
+}
+
+// KeepAtNextProleptor, set as the Context of a MsgProp stepped into a Node,
+// marks a request that the client also sent to the leader. The proleptor of the
+// next term keeps it while it is a follower instead of forwarding it to the
+// leader; any other server handles it as usual.
+var KeepAtNextProleptor = []byte("prolepsis-keep")
+
+// IsKeptAtNextProleptor reports whether m carries KeepAtNextProleptor.
+func IsKeptAtNextProleptor(m *pb.Message) bool {
+	return m.GetType() == pb.MsgProp && bytes.Equal(m.GetContext(), KeepAtNextProleptor)
+}
+
+// bufferProposal keeps the entries of a MsgProp until this server can stage
+// them. The buffer is bounded; the oldest requests are dropped first.
+func (r *raft) bufferProposal(m *pb.Message) error {
+	for _, e := range m.GetEntries() {
+		if e.GetType() != pb.EntryNormal {
+			r.logger.Infof("%x cannot stage a %s entry; dropping proposal", r.id, e.GetType())
+			return ErrProposalDropped
+		}
+	}
+	for _, e := range m.GetEntries() {
+		r.proposalBuf = append(r.proposalBuf, bufferedProposal{data: slices.Clone(e.GetData()), at: r.proposalClock})
+	}
+	if over := len(r.proposalBuf) - r.proposalBufSize; over > 0 {
+		r.proposalBuf = slices.Delete(r.proposalBuf, 0, over)
+	}
+	return nil
+}
+
+// noteLeaderContact is called when a follower hears from its leader. It drops
+// the buffered requests older than a heartbeat interval: the live leader has
+// seen them, so they are committed or will be retried by the client.
+func (r *raft) noteLeaderContact() {
+	if len(r.proposalBuf) == 0 {
+		return
+	}
+	slack := uint64(r.heartbeatTimeout)
+	keep := slices.IndexFunc(r.proposalBuf, func(p bufferedProposal) bool { return p.at+slack >= r.proposalClock })
+	if keep < 0 {
+		keep = len(r.proposalBuf)
+	}
+	r.proposalBuf = slices.Delete(r.proposalBuf, 0, keep)
+}
+
+// freshProposals returns the kept requests that are young enough to stage.
+func (r *raft) freshProposals() [][]byte {
+	ttl := 2 * uint64(r.electionTimeout)
+	var values [][]byte
+	for _, p := range r.proposalBuf {
+		if r.proposalClock-p.at <= ttl {
+			values = append(values, p.data)
+		}
+	}
+	return values
+}
+
+func (r *raft) canStage() bool {
+	return r.prolepsisEnabled() && r.state == StateProleptor && r.Vote == r.id && r.trk.Votes[r.id]
+}
+
+// stageValues adds one stage entry of the current term per value.
+func (r *raft) stageValues(values [][]byte) {
+	last := lastLog(r.logView())
+	for _, v := range values {
+		r.addStageEntry(&pb.StageEntry{
+			Term:      new(r.Term),
+			Seq:       new(maxStageEntrySeq(r.stageEntries, r.Term) + 1),
+			BaseIndex: new(last.index),
+			BaseTerm:  new(last.term),
+			Data:      v,
+		})
+	}
+}
+
+// flushProposalBuffer stages the buffered requests that are still fresh.
+func (r *raft) flushProposalBuffer() {
+	if len(r.proposalBuf) == 0 || !r.canStage() {
+		return
+	}
+	values := r.freshProposals()
+	r.proposalBuf = nil
+	if len(values) > 0 {
+		r.logger.Infof("%x stages %d buffered requests at term %d", r.id, len(values), r.Term)
+		r.stageValues(values)
+		r.bcastStageApp()
+	}
+}
+
+func (r *raft) proposeStage(m *pb.Message) error {
+	if !r.prolepsisEnabled() {
+		r.logger.Infof("%x cannot stage entries at term %d; dropping proposal", r.id, r.Term)
+		return ErrProposalDropped
+	}
+	if !r.canStage() {
+		return r.bufferProposal(m)
+	}
+	var values [][]byte
+	for _, e := range m.GetEntries() {
+		if e.GetType() != pb.EntryNormal {
+			r.logger.Infof("%x cannot stage a %s entry; dropping proposal", r.id, e.GetType())
+			return ErrProposalDropped
+		}
+		values = append(values, e.GetData())
+	}
+	r.stageValues(values)
+	r.bcastStageApp()
+	return nil
+}
+
+// sendStageApp sends to the stage entries of the current term that it has not
+// been sent yet, up to MaxInflightMsgs entries past the last one it accepted.
+// The receiver accepts only the next seq; a tick resends the first missing one.
+func (r *raft) sendStageApp(to uint64) {
+	if to == r.id || r.state != StateProleptor {
+		return
+	}
+	match := r.stageMatchSeq[to]
+	sent := max(r.stageSent[to], match)
+	limit := match + uint64(max(r.trk.MaxInflight, 1))
+	for _, e := range stageEntriesOfTerm(r.stageEntries, r.Term) {
+		if e.GetSeq() > sent && e.GetSeq() <= limit {
+			r.send(&pb.Message{To: new(to), Type: pb.MsgStageApp.Enum(), StageEntries: []*pb.StageEntry{e}})
+			sent = e.GetSeq()
+		}
+	}
+	r.stageSent[to] = sent
+}
+
+// resendStageApp sends the first stage entry that to has not accepted.
+// sendStageApp widens the window again once to responds.
+func (r *raft) resendStageApp(to uint64) {
+	if to == r.id || r.state != StateProleptor {
+		return
+	}
+	match := r.stageMatchSeq[to]
+	r.stageSent[to] = match
+	for _, e := range stageEntriesOfTerm(r.stageEntries, r.Term) {
+		if e.GetSeq() == match+1 {
+			r.send(&pb.Message{To: new(to), Type: pb.MsgStageApp.Enum(), StageEntries: []*pb.StageEntry{e}})
+			r.stageSent[to] = e.GetSeq()
+			return
+		}
+	}
+}
+
+func (r *raft) bcastStageApp() {
+	r.trk.Visit(func(id uint64, _ *tracker.Progress) {
+		r.sendStageApp(id)
+	})
+}
+
+func (r *raft) handleStageAppResp(m *pb.Message) {
+	if !r.prolepsisEnabled() || m.GetTerm() != r.Term {
+		return
+	}
+	r.stageMatchSeq[m.GetFrom()] = max(r.stageMatchSeq[m.GetFrom()], m.GetIndex())
+}
+
+func (r *raft) handleRequestLeadership(m *pb.Message) {
+	if !r.prolepsisEnabled() {
+		return
+	}
+	their := logEnd{term: m.GetLogTerm(), canonicalized: m.GetLogCanonicalized(), index: m.GetIndex()}
+	mine := lastLog(r.logView())
+	logOk := (their.term > mine.term || (their.term == mine.term && their.index >= mine.index)) &&
+		isLastLogReadyForNewStage(their, r.pastStageEntries(m.GetTerm()))
+	grant := m.GetTerm() == r.Term &&
+		(r.Vote == None || r.Vote == m.GetFrom()) &&
+		r.proleptorOf(m.GetTerm()) == m.GetFrom() &&
+		logOk
+	r.send(&pb.Message{To: m.From, Term: new(r.Term), Type: pb.MsgRequestLeadershipResp.Enum(), Reject: new(!grant)})
+	if grant {
+		r.electionElapsed = 0
+		r.Vote = m.GetFrom()
+	}
+}
+
+func (r *raft) handleStageApp(m *pb.Message) {
+	if !r.prolepsisEnabled() || len(m.GetStageEntries()) != 1 {
+		return
+	}
+	e := m.GetStageEntries()[0]
+	mine := lastLog(r.logView())
+	isEntrySequential := e.GetSeq() == 1
+	for _, previous := range stageEntriesOfTerm(r.stageEntries, m.GetTerm()) {
+		if previous.GetSeq()+1 == e.GetSeq() {
+			isEntrySequential = true
+		}
+	}
+	canAccept := e.GetTerm() == m.GetTerm() &&
+		m.GetTerm() == r.Term &&
+		(r.Vote == None || r.Vote == m.GetFrom()) &&
+		r.proleptorOf(m.GetTerm()) == m.GetFrom() &&
+		isEntrySequential &&
+		mine.index == e.GetBaseIndex() &&
+		mine.term == e.GetBaseTerm() &&
+		isLastLogReadyForNewStage(mine, r.pastStageEntries(m.GetTerm()))
+	if !canAccept {
+		return
+	}
+	r.Vote = m.GetFrom()
+	r.addStageEntry(e)
+	r.electionElapsed = 0
+	r.send(&pb.Message{To: m.From, Type: pb.MsgStageAppResp.Enum(), Index: new(e.GetSeq())})
+}
+
+// appendCanonicalEntries replaces the log after keep with added.
+func (r *raft) appendCanonicalEntries(keep uint64, added []*pb.Entry) {
+	for i, e := range added {
+		e.Index = new(keep + 1 + uint64(i))
+	}
+	// raftLog.append panics when it would rewrite committed entries, even with
+	// identical content, so skip the prefix of added that the log already holds.
+	for len(added) > 0 && added[0].GetIndex() <= r.raftLog.lastIndex() {
+		existing, err := r.raftLog.slice(added[0].GetIndex(), added[0].GetIndex()+1, noLimit)
+		if err != nil || len(existing) != 1 {
+			break
+		}
+		x, a := existing[0], added[0]
+		if x.GetTerm() != a.GetTerm() || x.GetCanonicalized() != a.GetCanonicalized() || !bytes.Equal(x.GetData(), a.GetData()) {
+			break
+		}
+		added = added[1:]
+	}
+	if len(added) == 0 {
+		return
+	}
+	r.raftLog.append(added...)
+}
+
+// becomeLeaderFromCandidate appends the stage entries that a quorum of voters
+// reported to the log, in canonical form, and becomes leader. It reports
+// whether the server became leader.
+func (r *raft) becomeLeaderFromCandidate() bool {
+	if !r.prolepsisEnabled() {
+		r.becomeLeader()
+		return true
+	}
+	entries := canonicalizableStageEntries(r.voterStageEntries, r.voterIDs(), r.proleptorOf)
+	if !isLogReadyForLeadership(r.logView(), entries) {
+		r.logger.Infof("%x cannot become leader at term %d: its log does not reach the base of the latest stage entry", r.id, r.Term)
+		return false
+	}
+	keep, added := canonicalize(r.logView(), entries)
+	if len(added) > 0 {
+		r.logger.Infof("%x canonicalized %d stage entries of term %d after index %d (log length %d)",
+			r.id, len(added), added[0].GetTerm(), keep, r.raftLog.lastIndex())
+	}
+	r.appendCanonicalEntries(keep, added)
+	r.becomeLeader()
+	return true
+}
+
+func (r *raft) becomeLeaderFromProleptor() {
+	// Requests buffered before the proleptor could stage go to the log as
+	// ordinary entries of the new leader.
+	pending := r.freshProposals()
+	added := canonicalLogEntries(r.stageEntries, r.Term)
+	r.appendCanonicalEntries(r.raftLog.lastIndex(), added)
+	r.becomeLeader()
+	if len(pending) > 0 {
+		es := make([]*pb.Entry, len(pending))
+		for i, v := range pending {
+			es[i] = &pb.Entry{Data: v}
+		}
+		r.appendEntry(es...)
+	}
+}
+
+// maybeCommitStage advances the commit index to the last stage entry accepted
+// by a super-quorum, but not past what this leader has persisted. It returns
+// true if the commit index changed.
+func (r *raft) maybeCommitStage() bool {
+	if !r.prolepsisEnabled() || r.state != StateLeader {
+		return false
+	}
+	index := stageAckedIndex(r.id, r.stageEntries, r.Term, r.stageMatchSeq, r.voterIDs())
+	if pr := r.trk.Progress[r.id]; pr != nil {
+		index = min(index, pr.Match)
+	}
+	if index <= r.raftLog.committed {
+		return false
+	}
+	r.raftLog.commitTo(index)
+	return true
+}

@@ -52,6 +52,7 @@ const (
 	StateCandidate
 	StateLeader
 	StatePreCandidate
+	StateProleptor
 	numStates
 )
 
@@ -116,6 +117,7 @@ var stmap = [...]string{
 	"StateCandidate",
 	"StateLeader",
 	"StatePreCandidate",
+	"StateProleptor",
 }
 
 func (st StateType) String() string {
@@ -288,6 +290,21 @@ type Config struct {
 
 	// raft state tracer
 	TraceLogger TraceLogger
+
+	// ProleptorOf enables Prolepsis when non-nil. It returns the server that is
+	// the proleptor of a term. It must return the same value on every server,
+	// and must not change over time. Prolepsis requires PreVote and
+	// AsyncStorageWrites to be disabled.
+	ProleptorOf func(term uint64) uint64
+
+	// MaxBufferedProposals bounds the client requests that the next proleptor
+	// keeps while it is a follower. Zero means 1024. The next proleptor keeps
+	// the requests marked with KeepAtNextProleptor, and all requests with
+	// DisableProposalForwarding; Propose returns nil for them. A kept
+	// request can still be lost (the buffer is full, it is too old, or the
+	// proleptor fails to win), so a client must wait for the committed result
+	// and retry with the same request id.
+	MaxBufferedProposals int
 }
 
 func (c *Config) validate() error {
@@ -335,6 +352,23 @@ func (c *Config) validate() error {
 
 	if c.ReadOnlyOption == ReadOnlyLeaseBased && !c.CheckQuorum {
 		return errors.New("CheckQuorum must be enabled when ReadOnlyOption is ReadOnlyLeaseBased")
+	}
+
+	if c.ProleptorOf != nil {
+		if c.PreVote {
+			return errors.New("PreVote cannot be enabled together with ProleptorOf")
+		}
+		if c.AsyncStorageWrites {
+			return errors.New("AsyncStorageWrites cannot be enabled together with ProleptorOf")
+		}
+		if c.MaxBufferedProposals < 0 {
+			return errors.New("MaxBufferedProposals must not be negative")
+		}
+		// Without persistent stage entries, a committed entry can be lost on
+		// restart.
+		if _, ok := c.Storage.(StageStorage); !ok {
+			return errors.New("Storage must implement StageStorage when ProleptorOf is set")
+		}
 	}
 
 	return nil
@@ -434,6 +468,8 @@ type raft struct {
 	pendingReadIndexMessages []*pb.Message
 
 	traceLogger TraceLogger
+
+	prolepsis
 }
 
 func newRaft(c *Config) *raft {
@@ -465,6 +501,7 @@ func newRaft(c *Config) *raft {
 		stepDownOnRemoval:           c.StepDownOnRemoval,
 		traceLogger:                 c.TraceLogger,
 	}
+	r.initProlepsis(c)
 
 	traceInitState(r)
 
@@ -515,7 +552,8 @@ func (r *raft) send(m *pb.Message) {
 	if m.GetFrom() == None {
 		m.From = new(r.id)
 	}
-	if m.GetType() == pb.MsgVote || m.GetType() == pb.MsgVoteResp || m.GetType() == pb.MsgPreVote || m.GetType() == pb.MsgPreVoteResp {
+	if m.GetType() == pb.MsgVote || m.GetType() == pb.MsgVoteResp || m.GetType() == pb.MsgPreVote || m.GetType() == pb.MsgPreVoteResp ||
+		m.GetType() == pb.MsgRequestLeadership || m.GetType() == pb.MsgRequestLeadershipResp {
 		if m.GetTerm() == 0 {
 			// All {pre-,}campaign messages need to have the term set when
 			// sending.
@@ -543,7 +581,8 @@ func (r *raft) send(m *pb.Message) {
 			m.Term = new(r.Term)
 		}
 	}
-	if m.GetType() == pb.MsgAppResp || m.GetType() == pb.MsgVoteResp || m.GetType() == pb.MsgPreVoteResp {
+	if m.GetType() == pb.MsgAppResp || m.GetType() == pb.MsgVoteResp || m.GetType() == pb.MsgPreVoteResp ||
+		m.GetType() == pb.MsgRequestLeadershipResp || m.GetType() == pb.MsgStageApp || m.GetType() == pb.MsgStageAppResp {
 		// If async storage writes are enabled, messages added to the msgs slice
 		// are allowed to be sent out before unstable state (e.g. log entry
 		// writes and election votes) have been durably synced to the local
@@ -817,6 +856,7 @@ func (r *raft) appendEntry(es ...*pb.Entry) (accepted bool) {
 		cloned[i] = proto.Clone(es[i]).(*pb.Entry)
 		cloned[i].Term = new(r.Term)
 		cloned[i].Index = new(li + 1 + uint64(i))
+		cloned[i].Canonicalized = nil // only becoming a leader sets it
 	}
 	// Track the size of this uncommitted proposal.
 	if !r.increaseUncommittedSize(cloned) {
@@ -849,6 +889,7 @@ func (r *raft) appendEntry(es ...*pb.Entry) (accepted bool) {
 // tickElection is run by followers and candidates after r.electionTimeout.
 func (r *raft) tickElection() {
 	r.electionElapsed++
+	r.proposalClock++
 
 	if r.promotable() && r.pastElectionTimeout() {
 		r.electionElapsed = 0
@@ -889,6 +930,9 @@ func (r *raft) tickHeartbeat() {
 }
 
 func (r *raft) becomeFollower(term uint64, lead uint64) {
+	if r.state == StateProleptor {
+		r.proposalBuf = nil
+	}
 	r.step = stepFollower
 	r.reset(term)
 	r.tick = r.tickElection
@@ -906,6 +950,8 @@ func (r *raft) becomeCandidate() {
 	}
 	r.step = stepCandidate
 	r.reset(r.Term + 1)
+	r.resetElectionStage()
+	r.proposalBuf = nil
 	r.tick = r.tickElection
 	r.Vote = r.id
 	r.state = StateCandidate
@@ -937,6 +983,7 @@ func (r *raft) becomeLeader() {
 	}
 	r.step = stepLeader
 	r.reset(r.Term)
+	r.proposalBuf = nil
 	r.tick = r.tickHeartbeat
 	r.lead = r.id
 	r.state = StateLeader
@@ -986,6 +1033,10 @@ func (r *raft) hup(t CampaignType) {
 	}
 
 	r.logger.Infof("%x is starting a new election at term %d", r.id, r.Term)
+	if t == campaignElection && r.isProleptorForNextTerm() {
+		r.campaignProleptor()
+		return
+	}
 	r.campaign(t)
 }
 
@@ -1056,7 +1107,8 @@ func (r *raft) campaign(t CampaignType) {
 			// send a MsgVote to itself). This response message will be added to
 			// msgsAfterAppend and delivered back to this node after the vote
 			// has been written to stable storage.
-			r.send(&pb.Message{To: new(id), Term: new(term), Type: voteRespMsgType(voteMsg).Enum()})
+			r.send(&pb.Message{To: new(id), Term: new(term), Type: voteRespMsgType(voteMsg).Enum(),
+				StageEntries: r.reportedStageEntries(voteMsg, term)})
 			continue
 		}
 		// TODO(pav-kv): it should be ok to simply print %+v for the lastEntryID.
@@ -1098,7 +1150,7 @@ func (r *raft) Step(m *pb.Message) error {
 	case m.GetTerm() == 0:
 		// local message
 	case m.GetTerm() > r.Term:
-		if m.GetType() == pb.MsgVote || m.GetType() == pb.MsgPreVote {
+		if m.GetType() == pb.MsgVote || m.GetType() == pb.MsgPreVote || m.GetType() == pb.MsgRequestLeadership || m.GetType() == pb.MsgStageApp {
 			force := bytes.Equal(m.GetContext(), []byte(campaignTransfer))
 			inLease := r.checkQuorum && r.lead != None && r.electionElapsed < r.electionTimeout
 			if !force && inLease {
@@ -1249,7 +1301,8 @@ func (r *raft) Step(m *pb.Message) error {
 			// the message (it ignores all out of date messages).
 			// The term in the original message and current local term are the
 			// same in the case of regular votes, but different for pre-votes.
-			r.send(&pb.Message{To: m.From, Term: m.Term, Type: voteRespMsgType(m.GetType()).Enum()})
+			r.send(&pb.Message{To: m.From, Term: m.Term, Type: voteRespMsgType(m.GetType()).Enum(),
+				StageEntries: r.reportedStageEntries(m.GetType(), m.GetTerm())})
 			if m.GetType() == pb.MsgVote {
 				// Only record real votes.
 				r.electionElapsed = 0
@@ -1258,8 +1311,15 @@ func (r *raft) Step(m *pb.Message) error {
 		} else {
 			r.logger.Infof("%x [logterm: %d, index: %d, vote: %x] rejected %s from %x [logterm: %d, index: %d] at term %d",
 				r.id, lastID.term, lastID.index, r.Vote, m.GetType(), m.GetFrom(), candLastID.term, candLastID.index, r.Term)
-			r.send(&pb.Message{To: m.From, Term: new(r.Term), Type: voteRespMsgType(m.GetType()).Enum(), Reject: new(true)})
+			r.send(&pb.Message{To: m.From, Term: new(r.Term), Type: voteRespMsgType(m.GetType()).Enum(), Reject: new(true),
+				StageEntries: r.reportedStageEntries(m.GetType(), m.GetTerm())})
 		}
+
+	case pb.MsgRequestLeadership:
+		r.handleRequestLeadership(m)
+
+	case pb.MsgStageApp:
+		r.handleStageApp(m)
 
 	default:
 		err := r.step(r, m)
@@ -1364,6 +1424,13 @@ func stepLeader(r *raft, m *pb.Message) error {
 		return nil
 	case pb.MsgForgetLeader:
 		return nil // noop on leader
+	case pb.MsgStageAppResp:
+		r.handleStageAppResp(m)
+		if r.maybeCommitStage() {
+			releasePendingReadIndexMessages(r)
+			r.bcastAppend()
+		}
+		return nil
 	}
 
 	// All other message types require a progress for m.From (pr).
@@ -1539,7 +1606,11 @@ func stepLeader(r *raft, m *pb.Message) error {
 					pr.Inflights.FreeLE(m.GetIndex())
 				}
 
-				if r.maybeCommit() {
+				committed := r.maybeCommit()
+				if r.maybeCommitStage() {
+					committed = true
+				}
+				if committed {
 					// committed index has progressed for the term, so it is safe
 					// to respond to pending read index requests
 					releasePendingReadIndexMessages(r)
@@ -1686,14 +1757,14 @@ func stepCandidate(r *raft, m *pb.Message) error {
 		r.becomeFollower(m.GetTerm(), m.GetFrom()) // always m.Term == r.Term
 		r.handleSnapshot(m)
 	case myVoteRespType:
+		r.recordReportedStageEntries(m)
 		gr, rj, res := r.poll(m.GetFrom(), m.GetType(), !m.GetReject())
 		r.logger.Infof("%x has received %d %s votes and %d vote rejections", r.id, gr, m.GetType(), rj)
 		switch res {
 		case quorum.VoteWon:
 			if r.state == StatePreCandidate {
 				r.campaign(campaignElection)
-			} else {
-				r.becomeLeader()
+			} else if r.becomeLeaderFromCandidate() {
 				r.bcastAppend()
 			}
 		case quorum.VoteLost:
@@ -1710,6 +1781,11 @@ func stepCandidate(r *raft, m *pb.Message) error {
 func stepFollower(r *raft, m *pb.Message) error {
 	switch m.GetType() {
 	case pb.MsgProp:
+		// The client also sent this request to the leader, so forwarding it
+		// would log it twice.
+		if (r.disableProposalForwarding || IsKeptAtNextProleptor(m)) && r.isProleptorForNextTerm() {
+			return r.bufferProposal(m)
+		}
 		if r.lead == None {
 			r.logger.Infof("%x no leader at term %d; dropping proposal", r.id, r.Term)
 			return ErrProposalDropped
@@ -1721,14 +1797,17 @@ func stepFollower(r *raft, m *pb.Message) error {
 		r.send(m)
 	case pb.MsgApp:
 		r.electionElapsed = 0
+		r.noteLeaderContact()
 		r.lead = m.GetFrom()
 		r.handleAppendEntries(m)
 	case pb.MsgHeartbeat:
 		r.electionElapsed = 0
+		r.noteLeaderContact()
 		r.lead = m.GetFrom()
 		r.handleHeartbeat(m)
 	case pb.MsgSnap:
 		r.electionElapsed = 0
+		r.noteLeaderContact()
 		r.lead = m.GetFrom()
 		r.handleSnapshot(m)
 	case pb.MsgTransferLeader:
@@ -2043,7 +2122,16 @@ func (r *raft) pastElectionTimeout() bool {
 }
 
 func (r *raft) resetRandomizedElectionTimeout() {
+	// With Prolepsis, the proleptor of the next term times out first, so that a
+	// failover goes through the fast path; the others wait for it.
+	if r.prolepsisEnabled() && r.proleptorOf(r.Term+1) == r.id {
+		r.randomizedElectionTimeout = r.electionTimeout
+		return
+	}
 	r.randomizedElectionTimeout = r.electionTimeout + globalRand.Intn(r.electionTimeout)
+	if r.prolepsisEnabled() {
+		r.randomizedElectionTimeout += r.electionTimeout
+	}
 }
 
 func (r *raft) sendTimeoutNow(to uint64) {

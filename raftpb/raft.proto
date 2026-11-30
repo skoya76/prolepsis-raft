@@ -14,6 +14,17 @@ message Entry {
 	optional uint64     Index = 3;
 	optional EntryType  Type  = 1;
 	optional bytes      Data  = 4;
+	// Canonicalized is set on log entries that were made from stage entries.
+	optional bool       Canonicalized = 5;
+}
+
+// StageEntry is an entry that a proleptor replicates before it becomes leader.
+message StageEntry {
+	optional uint64 term      = 1;
+	optional uint64 seq       = 2;
+	optional uint64 baseIndex = 3;
+	optional uint64 baseTerm  = 4;
+	optional bytes  data      = 5;
 }
 
 message SnapshotMetadata {
@@ -54,6 +65,10 @@ enum MessageType {
 	MsgStorageApply      = 21;
 	MsgStorageApplyResp  = 22;
 	MsgForgetLeader      = 23;
+	MsgRequestLeadership     = 24;
+	MsgRequestLeadershipResp = 25;
+	MsgStageApp              = 26;
+	MsgStageAppResp          = 27;
 	// NOTE: when adding new message types, remember to update the isLocalMsg and
 	// isResponseMsg arrays in raft/util.go and update the corresponding tests in
 	// raft/util_test.go.
@@ -96,6 +111,12 @@ message Message {
 	// to respond and who to respond to when the work associated with a message
 	// is complete. Populated for MsgStorageAppend and MsgStorageApply messages.
 	repeated Message     responses   = 14;
+	// stageEntries carries the stage entry of a MsgStageApp and the reported
+	// past stage entries of a MsgVoteResp.
+	repeated StageEntry  stageEntries = 15;
+	// logCanonicalized is the canonicalized field of the last log entry of a
+	// MsgRequestLeadership sender.
+	optional bool        logCanonicalized = 16;
 }
 
 message HardState {

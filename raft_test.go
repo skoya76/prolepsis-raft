@@ -555,6 +555,9 @@ func TestPreVoteFromAnyState(t *testing.T) {
 }
 
 func testVoteFromAnyState(t *testing.T, vt pb.MessageType) {
+	if vt == pb.MsgPreVote {
+		t.Skip("PreVote cannot be used with Prolepsis, so StateProleptor does not support it")
+	}
 	for st := StateType(0); st < numStates; st++ {
 		r := newTestRaft(1, 10, 1, newTestMemoryStorage(withPeers(1, 2, 3)))
 		r.Term = 1

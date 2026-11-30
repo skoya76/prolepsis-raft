@@ -41,14 +41,16 @@ var isLocalMsg = [...]bool{
 }
 
 var isResponseMsg = [...]bool{
-	pb.MsgAppResp:           true,
-	pb.MsgVoteResp:          true,
-	pb.MsgHeartbeatResp:     true,
-	pb.MsgUnreachable:       true,
-	pb.MsgReadIndexResp:     true,
-	pb.MsgPreVoteResp:       true,
-	pb.MsgStorageAppendResp: true,
-	pb.MsgStorageApplyResp:  true,
+	pb.MsgAppResp:               true,
+	pb.MsgVoteResp:              true,
+	pb.MsgHeartbeatResp:         true,
+	pb.MsgUnreachable:           true,
+	pb.MsgReadIndexResp:         true,
+	pb.MsgPreVoteResp:           true,
+	pb.MsgStorageAppendResp:     true,
+	pb.MsgStorageApplyResp:      true,
+	pb.MsgRequestLeadershipResp: true,
+	pb.MsgStageAppResp:          true,
 }
 
 func isMsgInArray(msgt pb.MessageType, arr []bool) bool {
@@ -123,6 +125,13 @@ func DescribeReady(rd Ready, f EntryFormatter) string {
 		buf.WriteString("Entries:\n")
 		fmt.Fprint(&buf, DescribeEntries(rd.Entries, f))
 	}
+	if len(rd.StageEntries) > 0 {
+		buf.WriteString("StageEntries:\n")
+		for _, e := range rd.StageEntries {
+			buf.WriteString(DescribeStageEntry(e, f))
+			buf.WriteByte('\n')
+		}
+	}
 	if !IsEmptySnap(rd.Snapshot) {
 		fmt.Fprintf(&buf, "Snapshot %s\n", DescribeSnapshot(rd.Snapshot))
 	}
@@ -175,6 +184,19 @@ func describeMessageWithIndent(indent string, m *pb.Message, f EntryFormatter) s
 			buf.WriteString(DescribeEntry(e, f))
 		}
 		fmt.Fprintf(&buf, "\n%s]", indent)
+	}
+	if m.GetLogCanonicalized() {
+		fmt.Fprint(&buf, " LogCanonicalized")
+	}
+	if ses := m.GetStageEntries(); len(ses) > 0 {
+		fmt.Fprint(&buf, " StageEntries:[")
+		for i, e := range ses {
+			if i > 0 {
+				fmt.Fprint(&buf, " ")
+			}
+			buf.WriteString(DescribeStageEntry(e, f))
+		}
+		fmt.Fprint(&buf, "]")
 	}
 	if s := m.GetSnapshot(); s != nil && !IsEmptySnap(s) {
 		fmt.Fprintf(&buf, "\n%s  Snapshot: %s", indent, DescribeSnapshot(s))
@@ -238,7 +260,19 @@ func DescribeEntry(e *pb.Entry, f EntryFormatter) string {
 	if formatted != "" {
 		formatted = " " + formatted
 	}
+	if e.GetCanonicalized() {
+		formatted += " canonicalized"
+	}
 	return fmt.Sprintf("%d/%d %s%s", e.GetTerm(), e.GetIndex(), e.GetType(), formatted)
+}
+
+// DescribeStageEntry returns a human-readable representation of a stage entry:
+// term/seq on base baseTerm/baseIndex.
+func DescribeStageEntry(e *pb.StageEntry, f EntryFormatter) string {
+	if f == nil {
+		f = func(data []byte) string { return fmt.Sprintf("%q", data) }
+	}
+	return fmt.Sprintf("%d.%d@%d/%d %s", e.GetTerm(), e.GetSeq(), e.GetBaseTerm(), e.GetBaseIndex(), f(e.GetData()))
 }
 
 // DescribeConfChange returns a deterministic, human-readable representation of
