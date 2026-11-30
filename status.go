@@ -39,6 +39,11 @@ type BasicStatus struct {
 	Applied uint64
 
 	LeadTransferee uint64
+
+	// NextProleptor is the proleptor of the next term (zero if Prolepsis is
+	// off). Applications return it to clients with the leader's id, so that
+	// clients send their requests to the leader and to NextProleptor.
+	NextProleptor uint64
 }
 
 func getProgressCopy(r *raft) map[uint64]tracker.Progress {
@@ -57,6 +62,7 @@ func getBasicStatus(r *raft) BasicStatus {
 	s := BasicStatus{
 		ID:             r.id,
 		LeadTransferee: r.leadTransferee,
+		NextProleptor:  r.nextProleptor(),
 	}
 	s.HardState = r.hardState()
 	s.SoftState = r.softState()

@@ -16,6 +16,7 @@ package raft
 
 import (
 	"errors"
+	"slices"
 	"sync"
 
 	"google.golang.org/protobuf/proto"
@@ -112,6 +113,8 @@ type MemoryStorage struct {
 	// ents[i] has raft log position i+ms.snapshot.GetMetadata().GetIndex()
 	ents []*pb.Entry
 
+	stageEntries []*pb.StageEntry
+
 	callStats inMemStorageCallStats
 }
 
@@ -138,6 +141,32 @@ func (ms *MemoryStorage) SetHardState(st *pb.HardState) error {
 	ms.Lock()
 	defer ms.Unlock()
 	ms.hardState = st
+	return nil
+}
+
+// StageEntries implements the StageStorage interface.
+func (ms *MemoryStorage) StageEntries() ([]*pb.StageEntry, error) {
+	ms.Lock()
+	defer ms.Unlock()
+	return append([]*pb.StageEntry(nil), ms.stageEntries...), nil
+}
+
+// DropStageEntries deletes the stage entries of terms up to term.
+func (ms *MemoryStorage) DropStageEntries(term uint64) {
+	ms.Lock()
+	defer ms.Unlock()
+	ms.stageEntries = slices.DeleteFunc(ms.stageEntries, func(e *pb.StageEntry) bool { return e.GetTerm() <= term })
+}
+
+// AppendStageEntries adds stage entries to the persisted set.
+func (ms *MemoryStorage) AppendStageEntries(entries []*pb.StageEntry) error {
+	ms.Lock()
+	defer ms.Unlock()
+	for _, e := range entries {
+		if !containsStageEntry(ms.stageEntries, e) {
+			ms.stageEntries = append(ms.stageEntries, e)
+		}
+	}
 	return nil
 }
 
