@@ -85,30 +85,34 @@ func (EntryType) EnumDescriptor() ([]byte, []int) {
 type MessageType int32
 
 const (
-	MessageType_MsgHup               MessageType = 0
-	MessageType_MsgBeat              MessageType = 1
-	MessageType_MsgProp              MessageType = 2
-	MessageType_MsgApp               MessageType = 3
-	MessageType_MsgAppResp           MessageType = 4
-	MessageType_MsgVote              MessageType = 5
-	MessageType_MsgVoteResp          MessageType = 6
-	MessageType_MsgSnap              MessageType = 7
-	MessageType_MsgHeartbeat         MessageType = 8
-	MessageType_MsgHeartbeatResp     MessageType = 9
-	MessageType_MsgUnreachable       MessageType = 10
-	MessageType_MsgSnapStatus        MessageType = 11
-	MessageType_MsgCheckQuorum       MessageType = 12
-	MessageType_MsgTransferLeader    MessageType = 13
-	MessageType_MsgTimeoutNow        MessageType = 14
-	MessageType_MsgReadIndex         MessageType = 15
-	MessageType_MsgReadIndexResp     MessageType = 16
-	MessageType_MsgPreVote           MessageType = 17
-	MessageType_MsgPreVoteResp       MessageType = 18
-	MessageType_MsgStorageAppend     MessageType = 19
-	MessageType_MsgStorageAppendResp MessageType = 20
-	MessageType_MsgStorageApply      MessageType = 21
-	MessageType_MsgStorageApplyResp  MessageType = 22
-	MessageType_MsgForgetLeader      MessageType = 23
+	MessageType_MsgHup                   MessageType = 0
+	MessageType_MsgBeat                  MessageType = 1
+	MessageType_MsgProp                  MessageType = 2
+	MessageType_MsgApp                   MessageType = 3
+	MessageType_MsgAppResp               MessageType = 4
+	MessageType_MsgVote                  MessageType = 5
+	MessageType_MsgVoteResp              MessageType = 6
+	MessageType_MsgSnap                  MessageType = 7
+	MessageType_MsgHeartbeat             MessageType = 8
+	MessageType_MsgHeartbeatResp         MessageType = 9
+	MessageType_MsgUnreachable           MessageType = 10
+	MessageType_MsgSnapStatus            MessageType = 11
+	MessageType_MsgCheckQuorum           MessageType = 12
+	MessageType_MsgTransferLeader        MessageType = 13
+	MessageType_MsgTimeoutNow            MessageType = 14
+	MessageType_MsgReadIndex             MessageType = 15
+	MessageType_MsgReadIndexResp         MessageType = 16
+	MessageType_MsgPreVote               MessageType = 17
+	MessageType_MsgPreVoteResp           MessageType = 18
+	MessageType_MsgStorageAppend         MessageType = 19
+	MessageType_MsgStorageAppendResp     MessageType = 20
+	MessageType_MsgStorageApply          MessageType = 21
+	MessageType_MsgStorageApplyResp      MessageType = 22
+	MessageType_MsgForgetLeader          MessageType = 23
+	MessageType_MsgRequestLeadership     MessageType = 24
+	MessageType_MsgRequestLeadershipResp MessageType = 25
+	MessageType_MsgStageApp              MessageType = 26
+	MessageType_MsgStageAppResp          MessageType = 27
 )
 
 // Enum value maps for MessageType.
@@ -138,32 +142,40 @@ var (
 		21: "MsgStorageApply",
 		22: "MsgStorageApplyResp",
 		23: "MsgForgetLeader",
+		24: "MsgRequestLeadership",
+		25: "MsgRequestLeadershipResp",
+		26: "MsgStageApp",
+		27: "MsgStageAppResp",
 	}
 	MessageType_value = map[string]int32{
-		"MsgHup":               0,
-		"MsgBeat":              1,
-		"MsgProp":              2,
-		"MsgApp":               3,
-		"MsgAppResp":           4,
-		"MsgVote":              5,
-		"MsgVoteResp":          6,
-		"MsgSnap":              7,
-		"MsgHeartbeat":         8,
-		"MsgHeartbeatResp":     9,
-		"MsgUnreachable":       10,
-		"MsgSnapStatus":        11,
-		"MsgCheckQuorum":       12,
-		"MsgTransferLeader":    13,
-		"MsgTimeoutNow":        14,
-		"MsgReadIndex":         15,
-		"MsgReadIndexResp":     16,
-		"MsgPreVote":           17,
-		"MsgPreVoteResp":       18,
-		"MsgStorageAppend":     19,
-		"MsgStorageAppendResp": 20,
-		"MsgStorageApply":      21,
-		"MsgStorageApplyResp":  22,
-		"MsgForgetLeader":      23,
+		"MsgHup":                   0,
+		"MsgBeat":                  1,
+		"MsgProp":                  2,
+		"MsgApp":                   3,
+		"MsgAppResp":               4,
+		"MsgVote":                  5,
+		"MsgVoteResp":              6,
+		"MsgSnap":                  7,
+		"MsgHeartbeat":             8,
+		"MsgHeartbeatResp":         9,
+		"MsgUnreachable":           10,
+		"MsgSnapStatus":            11,
+		"MsgCheckQuorum":           12,
+		"MsgTransferLeader":        13,
+		"MsgTimeoutNow":            14,
+		"MsgReadIndex":             15,
+		"MsgReadIndexResp":         16,
+		"MsgPreVote":               17,
+		"MsgPreVoteResp":           18,
+		"MsgStorageAppend":         19,
+		"MsgStorageAppendResp":     20,
+		"MsgStorageApply":          21,
+		"MsgStorageApplyResp":      22,
+		"MsgForgetLeader":          23,
+		"MsgRequestLeadership":     24,
+		"MsgRequestLeadershipResp": 25,
+		"MsgStageApp":              26,
+		"MsgStageAppResp":          27,
 	}
 )
 
@@ -642,9 +654,15 @@ type Message struct {
 	// responses are populated by a raft node to instruct storage threads on how
 	// to respond and who to respond to when the work associated with a message
 	// is complete. Populated for MsgStorageAppend and MsgStorageApply messages.
-	Responses     []*Message `protobuf:"bytes,14,rep,name=responses" json:"responses,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Responses []*Message `protobuf:"bytes,14,rep,name=responses" json:"responses,omitempty"`
+	// stageEntries carries the stage entry of a MsgStageApp and the reported
+	// past stage entries of a MsgVoteResp.
+	StageEntries []*StageEntry `protobuf:"bytes,15,rep,name=stageEntries" json:"stageEntries,omitempty"`
+	// logCanonicalized is the canonicalized field of the last log entry of a
+	// MsgRequestLeadership sender.
+	LogCanonicalized *bool `protobuf:"varint,16,opt,name=logCanonicalized" json:"logCanonicalized,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *Message) Reset() {
@@ -773,6 +791,20 @@ func (x *Message) GetResponses() []*Message {
 		return x.Responses
 	}
 	return nil
+}
+
+func (x *Message) GetStageEntries() []*StageEntry {
+	if x != nil {
+		return x.StageEntries
+	}
+	return nil
+}
+
+func (x *Message) GetLogCanonicalized() bool {
+	if x != nil && x.LogCanonicalized != nil {
+		return *x.LogCanonicalized
+	}
+	return false
 }
 
 type HardState struct {
@@ -1163,7 +1195,7 @@ const file_raft_proto_rawDesc = "" +
 	"\x04term\x18\x03 \x01(\x04R\x04term\"T\n" +
 	"\bSnapshot\x12\x12\n" +
 	"\x04data\x18\x01 \x01(\fR\x04data\x124\n" +
-	"\bmetadata\x18\x02 \x01(\v2\x18.raftpb.SnapshotMetadataR\bmetadata\"\x9e\x03\n" +
+	"\bmetadata\x18\x02 \x01(\v2\x18.raftpb.SnapshotMetadataR\bmetadata\"\x82\x04\n" +
 	"\aMessage\x12'\n" +
 	"\x04type\x18\x01 \x01(\x0e2\x13.raftpb.MessageTypeR\x04type\x12\x0e\n" +
 	"\x02to\x18\x02 \x01(\x04R\x02to\x12\x12\n" +
@@ -1181,7 +1213,9 @@ const file_raft_proto_rawDesc = "" +
 	"rejectHint\x18\v \x01(\x04R\n" +
 	"rejectHint\x12\x18\n" +
 	"\acontext\x18\f \x01(\fR\acontext\x12-\n" +
-	"\tresponses\x18\x0e \x03(\v2\x0f.raftpb.MessageR\tresponses\"K\n" +
+	"\tresponses\x18\x0e \x03(\v2\x0f.raftpb.MessageR\tresponses\x126\n" +
+	"\fstageEntries\x18\x0f \x03(\v2\x12.raftpb.StageEntryR\fstageEntries\x12*\n" +
+	"\x10logCanonicalized\x18\x10 \x01(\bR\x10logCanonicalized\"K\n" +
 	"\tHardState\x12\x12\n" +
 	"\x04term\x18\x01 \x01(\x04R\x04term\x12\x12\n" +
 	"\x04vote\x18\x02 \x01(\x04R\x04vote\x12\x16\n" +
@@ -1211,7 +1245,7 @@ const file_raft_proto_rawDesc = "" +
 	"\tEntryType\x12\x0f\n" +
 	"\vEntryNormal\x10\x00\x12\x13\n" +
 	"\x0fEntryConfChange\x10\x01\x12\x15\n" +
-	"\x11EntryConfChangeV2\x10\x02*\xc6\x03\n" +
+	"\x11EntryConfChangeV2\x10\x02*\xa4\x04\n" +
 	"\vMessageType\x12\n" +
 	"\n" +
 	"\x06MsgHup\x10\x00\x12\v\n" +
@@ -1241,7 +1275,11 @@ const file_raft_proto_rawDesc = "" +
 	"\x14MsgStorageAppendResp\x10\x14\x12\x13\n" +
 	"\x0fMsgStorageApply\x10\x15\x12\x17\n" +
 	"\x13MsgStorageApplyResp\x10\x16\x12\x13\n" +
-	"\x0fMsgForgetLeader\x10\x17*\x82\x01\n" +
+	"\x0fMsgForgetLeader\x10\x17\x12\x18\n" +
+	"\x14MsgRequestLeadership\x10\x18\x12\x1c\n" +
+	"\x18MsgRequestLeadershipResp\x10\x19\x12\x0f\n" +
+	"\vMsgStageApp\x10\x1a\x12\x13\n" +
+	"\x0fMsgStageAppResp\x10\x1b*\x82\x01\n" +
 	"\x14ConfChangeTransition\x12\x1c\n" +
 	"\x18ConfChangeTransitionAuto\x10\x00\x12%\n" +
 	"!ConfChangeTransitionJointImplicit\x10\x01\x12%\n" +
@@ -1290,15 +1328,16 @@ var file_raft_proto_depIdxs = []int32{
 	4,  // 4: raftpb.Message.entries:type_name -> raftpb.Entry
 	7,  // 5: raftpb.Message.snapshot:type_name -> raftpb.Snapshot
 	8,  // 6: raftpb.Message.responses:type_name -> raftpb.Message
-	3,  // 7: raftpb.ConfChange.type:type_name -> raftpb.ConfChangeType
-	3,  // 8: raftpb.ConfChangeSingle.type:type_name -> raftpb.ConfChangeType
-	2,  // 9: raftpb.ConfChangeV2.transition:type_name -> raftpb.ConfChangeTransition
-	12, // 10: raftpb.ConfChangeV2.changes:type_name -> raftpb.ConfChangeSingle
-	11, // [11:11] is the sub-list for method output_type
-	11, // [11:11] is the sub-list for method input_type
-	11, // [11:11] is the sub-list for extension type_name
-	11, // [11:11] is the sub-list for extension extendee
-	0,  // [0:11] is the sub-list for field type_name
+	5,  // 7: raftpb.Message.stageEntries:type_name -> raftpb.StageEntry
+	3,  // 8: raftpb.ConfChange.type:type_name -> raftpb.ConfChangeType
+	3,  // 9: raftpb.ConfChangeSingle.type:type_name -> raftpb.ConfChangeType
+	2,  // 10: raftpb.ConfChangeV2.transition:type_name -> raftpb.ConfChangeTransition
+	12, // 11: raftpb.ConfChangeV2.changes:type_name -> raftpb.ConfChangeSingle
+	12, // [12:12] is the sub-list for method output_type
+	12, // [12:12] is the sub-list for method input_type
+	12, // [12:12] is the sub-list for extension type_name
+	12, // [12:12] is the sub-list for extension extendee
+	0,  // [0:12] is the sub-list for field type_name
 }
 
 func init() { file_raft_proto_init() }
