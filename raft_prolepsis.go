@@ -214,20 +214,28 @@ func (r *raft) campaignProleptor() {
 			r.send(&pb.Message{To: new(id), Term: new(term), Type: pb.MsgRequestLeadershipResp.Enum(), Reject: new(!grant)})
 			continue
 		}
-		r.logger.Infof("%x [logterm: %d, index: %d] sent %s request to %x at term %d",
-			r.id, last.term, last.index, pb.MsgRequestLeadership, id, term)
-		r.send(&pb.Message{
-			To: new(id), Term: new(term), Type: pb.MsgRequestLeadership.Enum(),
-			Index: new(last.index), LogTerm: new(last.term), LogCanonicalized: new(last.canonicalized),
-		})
+		r.sendRequestLeadership(id, last)
 	}
+}
+
+func (r *raft) sendRequestLeadership(to uint64, last logEnd) {
+	r.logger.Infof("%x [logterm: %d, index: %d] sent %s request to %x at term %d",
+		r.id, last.term, last.index, pb.MsgRequestLeadership, to, r.Term)
+	r.send(&pb.Message{
+		To: new(to), Term: new(r.Term), Type: pb.MsgRequestLeadership.Enum(),
+		Index: new(last.index), LogTerm: new(last.term), LogCanonicalized: new(last.canonicalized),
+	})
 }
 
 func (r *raft) tickProleptor() {
 	r.heartbeatElapsed++
 	if r.heartbeatElapsed >= r.heartbeatTimeout {
 		r.heartbeatElapsed = 0
+		last := lastLog(r.logView())
 		r.trk.Visit(func(id uint64, _ *tracker.Progress) {
+			if _, voted := r.trk.Votes[id]; !voted && id != r.id {
+				r.sendRequestLeadership(id, last)
+			}
 			r.resendStageApp(id)
 		})
 	}
