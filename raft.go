@@ -291,11 +291,11 @@ type Config struct {
 	// raft state tracer
 	TraceLogger TraceLogger
 
-	// ProleptorOf enables Prolepsis when non-nil. It returns the server that is
-	// the proleptor of a term. It must return the same value on every server,
-	// and must not change over time. Prolepsis requires PreVote and
-	// AsyncStorageWrites to be disabled.
-	ProleptorOf func(term uint64) uint64
+	// Prolepsis enables Prolepsis. A leader nominates the proleptor of a
+	// coming term with an entry of type EntryNomination, and a term has no
+	// proleptor until its nomination is committed. Prolepsis requires PreVote
+	// and AsyncStorageWrites to be disabled.
+	Prolepsis bool
 
 	// MaxBufferedProposals bounds the client requests that the next proleptor
 	// keeps while it is a follower. Zero means 1024. The next proleptor keeps
@@ -354,12 +354,12 @@ func (c *Config) validate() error {
 		return errors.New("CheckQuorum must be enabled when ReadOnlyOption is ReadOnlyLeaseBased")
 	}
 
-	if c.ProleptorOf != nil {
+	if c.Prolepsis {
 		if c.PreVote {
-			return errors.New("PreVote cannot be enabled together with ProleptorOf")
+			return errors.New("PreVote cannot be enabled together with Prolepsis")
 		}
 		if c.AsyncStorageWrites {
-			return errors.New("AsyncStorageWrites cannot be enabled together with ProleptorOf")
+			return errors.New("AsyncStorageWrites cannot be enabled together with Prolepsis")
 		}
 		if c.MaxBufferedProposals < 0 {
 			return errors.New("MaxBufferedProposals must not be negative")
@@ -367,7 +367,7 @@ func (c *Config) validate() error {
 		// Without persistent stage entries, a committed entry can be lost on
 		// restart.
 		if _, ok := c.Storage.(StageStorage); !ok {
-			return errors.New("Storage must implement StageStorage when ProleptorOf is set")
+			return errors.New("Storage must implement StageStorage when Prolepsis is set")
 		}
 	}
 
@@ -1014,6 +1014,7 @@ func (r *raft) becomeLeader() {
 	// so the preceding log append does not count against the uncommitted log
 	// quota of the new leader. In other words, after the call to appendEntry,
 	// r.uncommittedSize is still 0.
+	r.nominateNext()
 	r.logger.Infof("%x became leader at term %d", r.id, r.Term)
 }
 

@@ -5,6 +5,8 @@ import (
 	"maps"
 	"slices"
 
+	"google.golang.org/protobuf/proto"
+
 	"go.etcd.io/raft/v3/quorum"
 	pb "go.etcd.io/raft/v3/raftpb"
 	"go.etcd.io/raft/v3/tracker"
@@ -19,7 +21,13 @@ type StageStorage interface {
 
 // prolepsis is the state of the raft struct that only Prolepsis uses.
 type prolepsis struct {
-	proleptorOf func(term uint64) uint64
+	prolepsisOn bool
+
+	// nominations maps a term to its nominated proleptor. It holds the first
+	// committed nomination of each term. nominationsRead is the highest log
+	// index that has been read for nominations.
+	nominations     map[uint64]uint64
+	nominationsRead uint64
 
 	// stageEntries holds the stage entries of this server in the order they
 	// were added. The entries before stageEntriesOffered were handed to the
@@ -55,13 +63,14 @@ type bufferedProposal struct {
 const defaultMaxBufferedProposals = 1024
 
 func (r *raft) initProlepsis(c *Config) {
-	r.proleptorOf = c.ProleptorOf
+	r.prolepsisOn = c.Prolepsis
+	r.nominations = map[uint64]uint64{}
 	r.proposalBufSize = c.MaxBufferedProposals
 	if r.proposalBufSize == 0 {
 		r.proposalBufSize = defaultMaxBufferedProposals
 	}
 	r.resetElectionStage()
-	if c.ProleptorOf == nil {
+	if !c.Prolepsis {
 		return
 	}
 	entries, err := c.Storage.(StageStorage).StageEntries()
@@ -82,7 +91,66 @@ func (r *raft) resetElectionStage() {
 // configuration is not joint; the super-quorum is not defined for a joint
 // configuration.
 func (r *raft) prolepsisEnabled() bool {
-	return r.proleptorOf != nil && len(r.trk.Config.Voters[1]) == 0
+	return r.prolepsisOn && len(r.trk.Config.Voters[1]) == 0
+}
+
+// proleptorOf returns the proleptor of term, or None if the term has none.
+func (r *raft) proleptorOf(term uint64) uint64 {
+	r.readNominations()
+	return r.nominations[term]
+}
+
+// readNominations records the nominations that were committed since the last
+// call. A nomination counts only if it is for a term after the term of its
+// entry, and only the first one of a term counts.
+func (r *raft) readNominations() {
+	hi := r.raftLog.committed
+	lo := max(r.nominationsRead+1, r.raftLog.firstIndex())
+	if lo > hi {
+		r.nominationsRead = max(r.nominationsRead, hi)
+		return
+	}
+	ents, err := r.raftLog.slice(lo, hi+1, noLimit)
+	if err != nil {
+		r.logger.Panicf("unexpected error reading committed entries (%v)", err)
+	}
+	for _, e := range ents {
+		if e.GetType() != pb.EntryNomination {
+			continue
+		}
+		var n pb.Nomination
+		if err := proto.Unmarshal(e.GetData(), &n); err != nil {
+			continue
+		}
+		if _, ok := r.nominations[n.GetTerm()]; !ok && n.GetTerm() > e.GetTerm() && n.GetProleptor() != None {
+			r.nominations[n.GetTerm()] = n.GetProleptor()
+		}
+	}
+	r.nominationsRead = hi
+}
+
+// nominateNext nominates the voter after this server, in the order of IDs, as
+// the proleptor of the next term.
+func (r *raft) nominateNext() {
+	if !r.prolepsisEnabled() {
+		return
+	}
+	ids := slices.Sorted(maps.Keys(r.voterIDs()))
+	i := slices.Index(ids, r.id)
+	if i < 0 || len(ids) < 2 {
+		return
+	}
+	r.appendNomination(r.Term+1, ids[(i+1)%len(ids)])
+}
+
+func (r *raft) appendNomination(term, proleptor uint64) {
+	data, err := proto.Marshal(&pb.Nomination{Term: new(term), Proleptor: new(proleptor)})
+	if err != nil {
+		r.logger.Panicf("cannot encode a nomination (%v)", err)
+	}
+	if !r.appendEntry(&pb.Entry{Type: pb.EntryNomination.Enum(), Data: data}) {
+		r.logger.Warningf("%x dropped the nomination of %x for term %d", r.id, proleptor, term)
+	}
 }
 
 func (r *raft) voterIDs() idSet { return r.trk.Voters.IDs() }
