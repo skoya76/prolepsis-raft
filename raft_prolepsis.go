@@ -21,7 +21,8 @@ type StageStorage interface {
 
 // prolepsis is the state of the raft struct that only Prolepsis uses.
 type prolepsis struct {
-	prolepsisOn bool
+	prolepsisOn      bool
+	nomineeHeadStart int
 
 	// nominations maps a term to its nominated proleptor. It holds the first
 	// committed nomination of each term. nominationsRead is the highest log
@@ -64,6 +65,10 @@ const defaultMaxBufferedProposals = 1024
 
 func (r *raft) initProlepsis(c *Config) {
 	r.prolepsisOn = c.Prolepsis
+	r.nomineeHeadStart = c.NomineeHeadStart
+	if r.nomineeHeadStart == 0 {
+		r.nomineeHeadStart = max(1, c.ElectionTick/5)
+	}
 	r.nominations = map[uint64]uint64{}
 	r.proposalBufSize = c.MaxBufferedProposals
 	if r.proposalBufSize == 0 {

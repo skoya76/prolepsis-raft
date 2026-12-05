@@ -297,6 +297,12 @@ type Config struct {
 	// and AsyncStorageWrites to be disabled.
 	Prolepsis bool
 
+	// NomineeHeadStart is the number of ticks by which the nominated proleptor
+	// times out before the other followers. Zero means a fifth of
+	// ElectionTick, and at least one tick. It should cover the time that a
+	// proleptor needs to win leadership, a few round trips.
+	NomineeHeadStart int
+
 	// MaxBufferedProposals bounds the client requests that the next proleptor
 	// keeps while it is a follower. Zero means 1024. The next proleptor keeps
 	// the requests marked with KeepAtNextProleptor, and all requests with
@@ -363,6 +369,9 @@ func (c *Config) validate() error {
 		}
 		if c.MaxBufferedProposals < 0 {
 			return errors.New("MaxBufferedProposals must not be negative")
+		}
+		if c.NomineeHeadStart < 0 {
+			return errors.New("NomineeHeadStart must not be negative")
 		}
 		// Without persistent stage entries, a committed entry can be lost on
 		// restart.
@@ -2132,7 +2141,7 @@ func (r *raft) resetRandomizedElectionTimeout() {
 	}
 	r.randomizedElectionTimeout = r.electionTimeout + globalRand.Intn(r.electionTimeout)
 	if r.prolepsisEnabled() {
-		r.randomizedElectionTimeout += r.electionTimeout
+		r.randomizedElectionTimeout += r.nomineeHeadStart
 	}
 }
 
