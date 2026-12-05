@@ -119,6 +119,7 @@ func (r *raft) readNominations() {
 	if err != nil {
 		r.logger.Panicf("unexpected error reading committed entries (%v)", err)
 	}
+	changed := false
 	for _, e := range ents {
 		if e.GetType() != pb.EntryNomination {
 			continue
@@ -129,9 +130,13 @@ func (r *raft) readNominations() {
 		}
 		if _, ok := r.nominations[n.GetTerm()]; !ok && n.GetTerm() > e.GetTerm() && n.GetProleptor() != None {
 			r.nominations[n.GetTerm()] = n.GetProleptor()
+			changed = true
 		}
 	}
 	r.nominationsRead = hi
+	if changed && r.state == StateFollower {
+		r.resetRandomizedElectionTimeout()
+	}
 	for t := range r.nominations {
 		if t < r.Term {
 			delete(r.nominations, t)

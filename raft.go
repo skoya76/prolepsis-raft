@@ -899,6 +899,7 @@ func (r *raft) appendEntry(es ...*pb.Entry) (accepted bool) {
 func (r *raft) tickElection() {
 	r.electionElapsed++
 	r.proposalClock++
+	r.readNominations()
 
 	if r.promotable() && r.pastElectionTimeout() {
 		r.electionElapsed = 0
