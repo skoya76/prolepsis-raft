@@ -96,7 +96,7 @@ func (r *raft) isProleptorForNextTerm() bool {
 }
 
 func (r *raft) pastStageEntries(term uint64) []*pb.StageEntry {
-	return pastStageEntries(r.id, r.stageEntries, term, r.proleptorOf)
+	return pastStageEntries(r.id, r.stageEntries, term)
 }
 
 // reportedStageEntries returns the stage entries to attach to a response to a
@@ -354,6 +354,7 @@ func (r *raft) stageValues(values [][]byte) {
 			BaseIndex: new(last.index),
 			BaseTerm:  new(last.term),
 			Data:      v,
+			Proleptor: new(r.id),
 		})
 	}
 }
@@ -474,6 +475,7 @@ func (r *raft) handleStageApp(m *pb.Message) {
 		}
 	}
 	canAccept := e.GetTerm() == m.GetTerm() &&
+		e.GetProleptor() == m.GetFrom() &&
 		m.GetTerm() == r.Term &&
 		(r.Vote == None || r.Vote == m.GetFrom()) &&
 		r.proleptorOf(m.GetTerm()) == m.GetFrom() &&
@@ -522,7 +524,7 @@ func (r *raft) becomeLeaderFromCandidate() bool {
 		r.becomeLeader()
 		return true
 	}
-	entries := canonicalizableStageEntries(r.voterStageEntries, r.voterIDs(), r.proleptorOf)
+	entries := canonicalizableStageEntries(r.voterStageEntries, r.voterIDs())
 	if !isLogReadyForLeadership(r.logView(), entries) {
 		r.logger.Infof("%x cannot become leader at term %d: its log does not reach the base of the latest stage entry", r.id, r.Term)
 		return false
