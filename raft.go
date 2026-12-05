@@ -294,7 +294,9 @@ type Config struct {
 	// Prolepsis enables Prolepsis. A leader nominates the proleptor of a
 	// coming term with an entry of type EntryNomination, and a term has no
 	// proleptor until its nomination is committed. Prolepsis requires PreVote
-	// and AsyncStorageWrites to be disabled.
+	// and AsyncStorageWrites to be disabled. A leader nominates another
+	// proleptor for a later term when the nominee stops answering; that check
+	// runs with CheckQuorum.
 	Prolepsis bool
 
 	// NomineeHeadStart is the number of ticks by which the nominated proleptor
@@ -1354,6 +1356,9 @@ func stepLeader(r *raft, m *pb.Message) error {
 		if !r.trk.QuorumActive() {
 			r.logger.Warningf("%x stepped down to follower since quorum is not active", r.id)
 			r.becomeFollower(r.Term, None)
+		}
+		if r.state == StateLeader {
+			r.renominate()
 		}
 		// Mark everyone (but ourselves) as inactive in preparation for the next
 		// CheckQuorum.

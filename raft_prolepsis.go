@@ -29,6 +29,8 @@ type prolepsis struct {
 	// index that has been read for nominations.
 	nominations     map[uint64]uint64
 	nominationsRead uint64
+	// nominated is the latest nomination that this server made as leader.
+	nominated *pb.Nomination
 
 	// stageEntries holds the stage entries of this server in the order they
 	// were added. The entries before stageEntriesOffered were handed to the
@@ -147,6 +149,7 @@ func (r *raft) readNominations() {
 // nominateNext nominates the voter after this server, in the order of IDs, as
 // the proleptor of the next term.
 func (r *raft) nominateNext() {
+	r.nominated = nil
 	if !r.prolepsisEnabled() {
 		return
 	}
@@ -155,17 +158,41 @@ func (r *raft) nominateNext() {
 	if i < 0 || len(ids) < 2 {
 		return
 	}
-	r.appendNomination(r.Term+1, ids[(i+1)%len(ids)])
+	r.nominate(r.Term+1, ids[(i+1)%len(ids)])
 }
 
-func (r *raft) appendNomination(term, proleptor uint64) {
+// renominate nominates the next voter that answered, after the nominee in the
+// order of IDs, as the proleptor of the term after the latest nomination of
+// this leader, if the nominee did not answer since the last check.
+func (r *raft) renominate() {
+	n := r.nominated
+	if !r.prolepsisEnabled() || n == nil {
+		return
+	}
+	if pr := r.trk.Progress[n.GetProleptor()]; pr != nil && pr.RecentActive {
+		return
+	}
+	ids := slices.Sorted(maps.Keys(r.voterIDs()))
+	i := slices.Index(ids, n.GetProleptor())
+	for k := 1; k < len(ids); k++ {
+		c := ids[(i+k+len(ids))%len(ids)]
+		if pr := r.trk.Progress[c]; c != r.id && c != n.GetProleptor() && pr != nil && pr.RecentActive {
+			r.nominate(n.GetTerm()+1, c)
+			return
+		}
+	}
+}
+
+func (r *raft) nominate(term, proleptor uint64) {
 	data, err := proto.Marshal(&pb.Nomination{Term: new(term), Proleptor: new(proleptor)})
 	if err != nil {
 		r.logger.Panicf("cannot encode a nomination (%v)", err)
 	}
 	if !r.appendEntry(&pb.Entry{Type: pb.EntryNomination.Enum(), Data: data}) {
 		r.logger.Warningf("%x dropped the nomination of %x for term %d", r.id, proleptor, term)
+		return
 	}
+	r.nominated = &pb.Nomination{Term: new(term), Proleptor: new(proleptor)}
 }
 
 func (r *raft) voterIDs() idSet { return r.trk.Voters.IDs() }
