@@ -33,6 +33,8 @@ message StageEntry {
 	optional uint64 baseIndex = 3;
 	optional uint64 baseTerm  = 4;
 	optional bytes  data      = 5;
+	// proleptor is the server that created the entry.
+	optional uint64 proleptor = 6;
 }
 
 message SnapshotMetadata {

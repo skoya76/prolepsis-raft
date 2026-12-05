@@ -487,12 +487,14 @@ func (x *Nomination) GetProleptor() uint64 {
 
 // StageEntry is an entry that a proleptor replicates before it becomes leader.
 type StageEntry struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Term          *uint64                `protobuf:"varint,1,opt,name=term" json:"term,omitempty"`
-	Seq           *uint64                `protobuf:"varint,2,opt,name=seq" json:"seq,omitempty"`
-	BaseIndex     *uint64                `protobuf:"varint,3,opt,name=baseIndex" json:"baseIndex,omitempty"`
-	BaseTerm      *uint64                `protobuf:"varint,4,opt,name=baseTerm" json:"baseTerm,omitempty"`
-	Data          []byte                 `protobuf:"bytes,5,opt,name=data" json:"data,omitempty"`
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Term      *uint64                `protobuf:"varint,1,opt,name=term" json:"term,omitempty"`
+	Seq       *uint64                `protobuf:"varint,2,opt,name=seq" json:"seq,omitempty"`
+	BaseIndex *uint64                `protobuf:"varint,3,opt,name=baseIndex" json:"baseIndex,omitempty"`
+	BaseTerm  *uint64                `protobuf:"varint,4,opt,name=baseTerm" json:"baseTerm,omitempty"`
+	Data      []byte                 `protobuf:"bytes,5,opt,name=data" json:"data,omitempty"`
+	// proleptor is the server that created the entry.
+	Proleptor     *uint64 `protobuf:"varint,6,opt,name=proleptor" json:"proleptor,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -560,6 +562,13 @@ func (x *StageEntry) GetData() []byte {
 		return x.Data
 	}
 	return nil
+}
+
+func (x *StageEntry) GetProleptor() uint64 {
+	if x != nil && x.Proleptor != nil {
+		return *x.Proleptor
+	}
+	return 0
 }
 
 type SnapshotMetadata struct {
@@ -1241,14 +1250,15 @@ const file_raft_proto_rawDesc = "" +
 	"\n" +
 	"Nomination\x12\x12\n" +
 	"\x04term\x18\x01 \x01(\x04R\x04term\x12\x1c\n" +
-	"\tproleptor\x18\x02 \x01(\x04R\tproleptor\"\x80\x01\n" +
+	"\tproleptor\x18\x02 \x01(\x04R\tproleptor\"\x9e\x01\n" +
 	"\n" +
 	"StageEntry\x12\x12\n" +
 	"\x04term\x18\x01 \x01(\x04R\x04term\x12\x10\n" +
 	"\x03seq\x18\x02 \x01(\x04R\x03seq\x12\x1c\n" +
 	"\tbaseIndex\x18\x03 \x01(\x04R\tbaseIndex\x12\x1a\n" +
 	"\bbaseTerm\x18\x04 \x01(\x04R\bbaseTerm\x12\x12\n" +
-	"\x04data\x18\x05 \x01(\fR\x04data\"n\n" +
+	"\x04data\x18\x05 \x01(\fR\x04data\x12\x1c\n" +
+	"\tproleptor\x18\x06 \x01(\x04R\tproleptor\"n\n" +
 	"\x10SnapshotMetadata\x120\n" +
 	"\n" +
 	"conf_state\x18\x01 \x01(\v2\x11.raftpb.ConfStateR\tconfState\x12\x14\n" +
