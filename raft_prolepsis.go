@@ -101,7 +101,7 @@ func (r *raft) proleptorOf(term uint64) uint64 {
 }
 
 // readNominations records the nominations that were committed since the last
-// call. A nomination counts only if it is for a term after the term of its
+// call, and forgets those of terms before the current one. A nomination counts only if it is for a term after the term of its
 // entry, and only the first one of a term counts.
 func (r *raft) readNominations() {
 	hi := r.raftLog.committed
@@ -127,6 +127,11 @@ func (r *raft) readNominations() {
 		}
 	}
 	r.nominationsRead = hi
+	for t := range r.nominations {
+		if t < r.Term {
+			delete(r.nominations, t)
+		}
+	}
 }
 
 // nominateNext nominates the voter after this server, in the order of IDs, as
@@ -157,10 +162,23 @@ func (r *raft) voterIDs() idSet { return r.trk.Voters.IDs() }
 
 func (r *raft) logView() logView { return raftLogView{r.raftLog} }
 
-// isProleptorForNextTerm reports whether this server campaigns as a proleptor
-// instead of as a candidate when its election timeout elapses.
-func (r *raft) isProleptorForNextTerm() bool {
-	return r.prolepsisEnabled() && r.state == StateFollower && r.proleptorOf(r.Term+1) == r.id
+// currentNomination returns the latest committed nomination for a term after
+// the current one, and None if there is none.
+func (r *raft) currentNomination() (term, proleptor uint64) {
+	r.readNominations()
+	for t, p := range r.nominations {
+		if t > r.Term && t > term {
+			term, proleptor = t, p
+		}
+	}
+	return term, proleptor
+}
+
+// isNominee reports whether this server campaigns as a proleptor instead of as
+// a candidate when its election timeout elapses.
+func (r *raft) isNominee() bool {
+	_, p := r.currentNomination()
+	return r.prolepsisEnabled() && r.state == StateFollower && p == r.id
 }
 
 func (r *raft) pastStageEntries(term uint64) []*pb.StageEntry {
@@ -252,23 +270,22 @@ func (r *raft) addStageEntry(e *pb.StageEntry) {
 	}
 }
 
-func (r *raft) becomeProleptor() {
+func (r *raft) becomeProleptor(term uint64) {
 	if r.state == StateLeader {
 		panic("invalid transition [leader -> proleptor]")
 	}
 	r.step = stepProleptor
-	r.reset(r.Term + 1)
+	r.reset(term)
 	r.resetElectionStage()
 	r.tick = r.tickProleptor
 	r.state = StateProleptor
 	r.logger.Infof("%x became proleptor at term %d", r.id, r.Term)
 }
 
-// campaignProleptor makes this server the proleptor of the next term and asks
-// every voter for leadership.
-func (r *raft) campaignProleptor() {
-	r.becomeProleptor()
-	term := r.Term
+// campaignProleptor makes this server the proleptor of term, which can be later
+// than the next term, and asks every voter for leadership.
+func (r *raft) campaignProleptor(term uint64) {
+	r.becomeProleptor(term)
 	last := lastLog(r.logView())
 	ids := slices.Sorted(maps.Keys(r.trk.Voters.IDs()))
 	for _, id := range ids {
@@ -349,7 +366,8 @@ func (r *raft) nextProleptor() uint64 {
 	if !r.prolepsisEnabled() {
 		return None
 	}
-	return r.proleptorOf(r.Term + 1)
+	_, p := r.currentNomination()
+	return p
 }
 
 // KeepAtNextProleptor, set as the Context of a MsgProp stepped into a Node,

@@ -1034,8 +1034,9 @@ func (r *raft) hup(t CampaignType) {
 	}
 
 	r.logger.Infof("%x is starting a new election at term %d", r.id, r.Term)
-	if t == campaignElection && r.isProleptorForNextTerm() {
-		r.campaignProleptor()
+	if t == campaignElection && r.isNominee() {
+		term, _ := r.currentNomination()
+		r.campaignProleptor(term)
 		return
 	}
 	r.campaign(t)
@@ -1784,7 +1785,7 @@ func stepFollower(r *raft, m *pb.Message) error {
 	case pb.MsgProp:
 		// The client also sent this request to the leader, so forwarding it
 		// would log it twice.
-		if (r.disableProposalForwarding || IsKeptAtNextProleptor(m)) && r.isProleptorForNextTerm() {
+		if (r.disableProposalForwarding || IsKeptAtNextProleptor(m)) && r.isNominee() {
 			return r.bufferProposal(m)
 		}
 		if r.lead == None {
@@ -2125,7 +2126,7 @@ func (r *raft) pastElectionTimeout() bool {
 func (r *raft) resetRandomizedElectionTimeout() {
 	// With Prolepsis, the proleptor of the next term times out first, so that a
 	// failover goes through the fast path; the others wait for it.
-	if r.prolepsisEnabled() && r.proleptorOf(r.Term+1) == r.id {
+	if _, p := r.currentNomination(); r.prolepsisEnabled() && p == r.id {
 		r.randomizedElectionTimeout = r.electionTimeout
 		return
 	}
