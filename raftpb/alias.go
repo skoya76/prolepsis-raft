@@ -18,6 +18,7 @@ const (
 	EntryNormal                 = EntryType_EntryNormal
 	EntryConfChange             = EntryType_EntryConfChange
 	EntryConfChangeV2 EntryType = EntryType_EntryConfChangeV2
+	EntryNomination   EntryType = EntryType_EntryNomination
 
 	MsgHup                   = MessageType_MsgHup
 	MsgBeat                  = MessageType_MsgBeat

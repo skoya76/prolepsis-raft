@@ -7,6 +7,7 @@ enum EntryType {
 	EntryNormal       = 0;
 	EntryConfChange   = 1; // corresponds to pb.ConfChange
 	EntryConfChangeV2 = 2; // corresponds to pb.ConfChangeV2
+	EntryNomination = 3; // corresponds to pb.Nomination
 }
 
 message Entry {
@@ -16,6 +17,13 @@ message Entry {
 	optional bytes      Data  = 4;
 	// Canonicalized is set on log entries that were made from stage entries.
 	optional bool       Canonicalized = 5;
+}
+
+// Nomination says which server is the proleptor of a term. A leader appends it
+// to the log as an entry of type EntryNomination.
+message Nomination {
+	optional uint64 term      = 1;
+	optional uint64 proleptor = 2;
 }
 
 // StageEntry is an entry that a proleptor replicates before it becomes leader.

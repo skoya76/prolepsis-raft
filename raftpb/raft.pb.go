@@ -27,6 +27,7 @@ const (
 	EntryType_EntryNormal       EntryType = 0
 	EntryType_EntryConfChange   EntryType = 1 // corresponds to pb.ConfChange
 	EntryType_EntryConfChangeV2 EntryType = 2 // corresponds to pb.ConfChangeV2
+	EntryType_EntryNomination   EntryType = 3 // corresponds to pb.Nomination
 )
 
 // Enum value maps for EntryType.
@@ -35,11 +36,13 @@ var (
 		0: "EntryNormal",
 		1: "EntryConfChange",
 		2: "EntryConfChangeV2",
+		3: "EntryNomination",
 	}
 	EntryType_value = map[string]int32{
 		"EntryNormal":       0,
 		"EntryConfChange":   1,
 		"EntryConfChangeV2": 2,
+		"EntryNomination":   3,
 	}
 )
 
@@ -428,6 +431,60 @@ func (x *Entry) GetCanonicalized() bool {
 	return false
 }
 
+// Nomination says which server is the proleptor of a term. A leader appends it
+// to the log as an entry of type EntryNomination.
+type Nomination struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Term          *uint64                `protobuf:"varint,1,opt,name=term" json:"term,omitempty"`
+	Proleptor     *uint64                `protobuf:"varint,2,opt,name=proleptor" json:"proleptor,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Nomination) Reset() {
+	*x = Nomination{}
+	mi := &file_raft_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Nomination) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Nomination) ProtoMessage() {}
+
+func (x *Nomination) ProtoReflect() protoreflect.Message {
+	mi := &file_raft_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Nomination.ProtoReflect.Descriptor instead.
+func (*Nomination) Descriptor() ([]byte, []int) {
+	return file_raft_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *Nomination) GetTerm() uint64 {
+	if x != nil && x.Term != nil {
+		return *x.Term
+	}
+	return 0
+}
+
+func (x *Nomination) GetProleptor() uint64 {
+	if x != nil && x.Proleptor != nil {
+		return *x.Proleptor
+	}
+	return 0
+}
+
 // StageEntry is an entry that a proleptor replicates before it becomes leader.
 type StageEntry struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -442,7 +499,7 @@ type StageEntry struct {
 
 func (x *StageEntry) Reset() {
 	*x = StageEntry{}
-	mi := &file_raft_proto_msgTypes[1]
+	mi := &file_raft_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -454,7 +511,7 @@ func (x *StageEntry) String() string {
 func (*StageEntry) ProtoMessage() {}
 
 func (x *StageEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_raft_proto_msgTypes[1]
+	mi := &file_raft_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -467,7 +524,7 @@ func (x *StageEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StageEntry.ProtoReflect.Descriptor instead.
 func (*StageEntry) Descriptor() ([]byte, []int) {
-	return file_raft_proto_rawDescGZIP(), []int{1}
+	return file_raft_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *StageEntry) GetTerm() uint64 {
@@ -516,7 +573,7 @@ type SnapshotMetadata struct {
 
 func (x *SnapshotMetadata) Reset() {
 	*x = SnapshotMetadata{}
-	mi := &file_raft_proto_msgTypes[2]
+	mi := &file_raft_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -528,7 +585,7 @@ func (x *SnapshotMetadata) String() string {
 func (*SnapshotMetadata) ProtoMessage() {}
 
 func (x *SnapshotMetadata) ProtoReflect() protoreflect.Message {
-	mi := &file_raft_proto_msgTypes[2]
+	mi := &file_raft_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -541,7 +598,7 @@ func (x *SnapshotMetadata) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SnapshotMetadata.ProtoReflect.Descriptor instead.
 func (*SnapshotMetadata) Descriptor() ([]byte, []int) {
-	return file_raft_proto_rawDescGZIP(), []int{2}
+	return file_raft_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *SnapshotMetadata) GetConfState() *ConfState {
@@ -575,7 +632,7 @@ type Snapshot struct {
 
 func (x *Snapshot) Reset() {
 	*x = Snapshot{}
-	mi := &file_raft_proto_msgTypes[3]
+	mi := &file_raft_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -587,7 +644,7 @@ func (x *Snapshot) String() string {
 func (*Snapshot) ProtoMessage() {}
 
 func (x *Snapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_raft_proto_msgTypes[3]
+	mi := &file_raft_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -600,7 +657,7 @@ func (x *Snapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Snapshot.ProtoReflect.Descriptor instead.
 func (*Snapshot) Descriptor() ([]byte, []int) {
-	return file_raft_proto_rawDescGZIP(), []int{3}
+	return file_raft_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *Snapshot) GetData() []byte {
@@ -667,7 +724,7 @@ type Message struct {
 
 func (x *Message) Reset() {
 	*x = Message{}
-	mi := &file_raft_proto_msgTypes[4]
+	mi := &file_raft_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -679,7 +736,7 @@ func (x *Message) String() string {
 func (*Message) ProtoMessage() {}
 
 func (x *Message) ProtoReflect() protoreflect.Message {
-	mi := &file_raft_proto_msgTypes[4]
+	mi := &file_raft_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -692,7 +749,7 @@ func (x *Message) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Message.ProtoReflect.Descriptor instead.
 func (*Message) Descriptor() ([]byte, []int) {
-	return file_raft_proto_rawDescGZIP(), []int{4}
+	return file_raft_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *Message) GetType() MessageType {
@@ -818,7 +875,7 @@ type HardState struct {
 
 func (x *HardState) Reset() {
 	*x = HardState{}
-	mi := &file_raft_proto_msgTypes[5]
+	mi := &file_raft_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -830,7 +887,7 @@ func (x *HardState) String() string {
 func (*HardState) ProtoMessage() {}
 
 func (x *HardState) ProtoReflect() protoreflect.Message {
-	mi := &file_raft_proto_msgTypes[5]
+	mi := &file_raft_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -843,7 +900,7 @@ func (x *HardState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HardState.ProtoReflect.Descriptor instead.
 func (*HardState) Descriptor() ([]byte, []int) {
-	return file_raft_proto_rawDescGZIP(), []int{5}
+	return file_raft_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *HardState) GetTerm() uint64 {
@@ -889,7 +946,7 @@ type ConfState struct {
 
 func (x *ConfState) Reset() {
 	*x = ConfState{}
-	mi := &file_raft_proto_msgTypes[6]
+	mi := &file_raft_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -901,7 +958,7 @@ func (x *ConfState) String() string {
 func (*ConfState) ProtoMessage() {}
 
 func (x *ConfState) ProtoReflect() protoreflect.Message {
-	mi := &file_raft_proto_msgTypes[6]
+	mi := &file_raft_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -914,7 +971,7 @@ func (x *ConfState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConfState.ProtoReflect.Descriptor instead.
 func (*ConfState) Descriptor() ([]byte, []int) {
-	return file_raft_proto_rawDescGZIP(), []int{6}
+	return file_raft_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *ConfState) GetVoters() []uint64 {
@@ -967,7 +1024,7 @@ type ConfChange struct {
 
 func (x *ConfChange) Reset() {
 	*x = ConfChange{}
-	mi := &file_raft_proto_msgTypes[7]
+	mi := &file_raft_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -979,7 +1036,7 @@ func (x *ConfChange) String() string {
 func (*ConfChange) ProtoMessage() {}
 
 func (x *ConfChange) ProtoReflect() protoreflect.Message {
-	mi := &file_raft_proto_msgTypes[7]
+	mi := &file_raft_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -992,7 +1049,7 @@ func (x *ConfChange) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConfChange.ProtoReflect.Descriptor instead.
 func (*ConfChange) Descriptor() ([]byte, []int) {
-	return file_raft_proto_rawDescGZIP(), []int{7}
+	return file_raft_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *ConfChange) GetType() ConfChangeType {
@@ -1035,7 +1092,7 @@ type ConfChangeSingle struct {
 
 func (x *ConfChangeSingle) Reset() {
 	*x = ConfChangeSingle{}
-	mi := &file_raft_proto_msgTypes[8]
+	mi := &file_raft_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1047,7 +1104,7 @@ func (x *ConfChangeSingle) String() string {
 func (*ConfChangeSingle) ProtoMessage() {}
 
 func (x *ConfChangeSingle) ProtoReflect() protoreflect.Message {
-	mi := &file_raft_proto_msgTypes[8]
+	mi := &file_raft_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1060,7 +1117,7 @@ func (x *ConfChangeSingle) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConfChangeSingle.ProtoReflect.Descriptor instead.
 func (*ConfChangeSingle) Descriptor() ([]byte, []int) {
-	return file_raft_proto_rawDescGZIP(), []int{8}
+	return file_raft_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *ConfChangeSingle) GetType() ConfChangeType {
@@ -1120,7 +1177,7 @@ type ConfChangeV2 struct {
 
 func (x *ConfChangeV2) Reset() {
 	*x = ConfChangeV2{}
-	mi := &file_raft_proto_msgTypes[9]
+	mi := &file_raft_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1132,7 +1189,7 @@ func (x *ConfChangeV2) String() string {
 func (*ConfChangeV2) ProtoMessage() {}
 
 func (x *ConfChangeV2) ProtoReflect() protoreflect.Message {
-	mi := &file_raft_proto_msgTypes[9]
+	mi := &file_raft_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1145,7 +1202,7 @@ func (x *ConfChangeV2) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConfChangeV2.ProtoReflect.Descriptor instead.
 func (*ConfChangeV2) Descriptor() ([]byte, []int) {
-	return file_raft_proto_rawDescGZIP(), []int{9}
+	return file_raft_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *ConfChangeV2) GetTransition() ConfChangeTransition {
@@ -1180,7 +1237,11 @@ const file_raft_proto_rawDesc = "" +
 	"\x05Index\x18\x03 \x01(\x04R\x05Index\x12%\n" +
 	"\x04Type\x18\x01 \x01(\x0e2\x11.raftpb.EntryTypeR\x04Type\x12\x12\n" +
 	"\x04Data\x18\x04 \x01(\fR\x04Data\x12$\n" +
-	"\rCanonicalized\x18\x05 \x01(\bR\rCanonicalized\"\x80\x01\n" +
+	"\rCanonicalized\x18\x05 \x01(\bR\rCanonicalized\">\n" +
+	"\n" +
+	"Nomination\x12\x12\n" +
+	"\x04term\x18\x01 \x01(\x04R\x04term\x12\x1c\n" +
+	"\tproleptor\x18\x02 \x01(\x04R\tproleptor\"\x80\x01\n" +
 	"\n" +
 	"StageEntry\x12\x12\n" +
 	"\x04term\x18\x01 \x01(\x04R\x04term\x12\x10\n" +
@@ -1241,11 +1302,12 @@ const file_raft_proto_rawDesc = "" +
 	"transition\x18\x01 \x01(\x0e2\x1c.raftpb.ConfChangeTransitionR\n" +
 	"transition\x122\n" +
 	"\achanges\x18\x02 \x03(\v2\x18.raftpb.ConfChangeSingleR\achanges\x12\x18\n" +
-	"\acontext\x18\x03 \x01(\fR\acontext*H\n" +
+	"\acontext\x18\x03 \x01(\fR\acontext*]\n" +
 	"\tEntryType\x12\x0f\n" +
 	"\vEntryNormal\x10\x00\x12\x13\n" +
 	"\x0fEntryConfChange\x10\x01\x12\x15\n" +
-	"\x11EntryConfChangeV2\x10\x02*\xa4\x04\n" +
+	"\x11EntryConfChangeV2\x10\x02\x12\x13\n" +
+	"\x0fEntryNomination\x10\x03*\xa4\x04\n" +
 	"\vMessageType\x12\n" +
 	"\n" +
 	"\x06MsgHup\x10\x00\x12\v\n" +
@@ -1303,36 +1365,37 @@ func file_raft_proto_rawDescGZIP() []byte {
 }
 
 var file_raft_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_raft_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
+var file_raft_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
 var file_raft_proto_goTypes = []any{
 	(EntryType)(0),            // 0: raftpb.EntryType
 	(MessageType)(0),          // 1: raftpb.MessageType
 	(ConfChangeTransition)(0), // 2: raftpb.ConfChangeTransition
 	(ConfChangeType)(0),       // 3: raftpb.ConfChangeType
 	(*Entry)(nil),             // 4: raftpb.Entry
-	(*StageEntry)(nil),        // 5: raftpb.StageEntry
-	(*SnapshotMetadata)(nil),  // 6: raftpb.SnapshotMetadata
-	(*Snapshot)(nil),          // 7: raftpb.Snapshot
-	(*Message)(nil),           // 8: raftpb.Message
-	(*HardState)(nil),         // 9: raftpb.HardState
-	(*ConfState)(nil),         // 10: raftpb.ConfState
-	(*ConfChange)(nil),        // 11: raftpb.ConfChange
-	(*ConfChangeSingle)(nil),  // 12: raftpb.ConfChangeSingle
-	(*ConfChangeV2)(nil),      // 13: raftpb.ConfChangeV2
+	(*Nomination)(nil),        // 5: raftpb.Nomination
+	(*StageEntry)(nil),        // 6: raftpb.StageEntry
+	(*SnapshotMetadata)(nil),  // 7: raftpb.SnapshotMetadata
+	(*Snapshot)(nil),          // 8: raftpb.Snapshot
+	(*Message)(nil),           // 9: raftpb.Message
+	(*HardState)(nil),         // 10: raftpb.HardState
+	(*ConfState)(nil),         // 11: raftpb.ConfState
+	(*ConfChange)(nil),        // 12: raftpb.ConfChange
+	(*ConfChangeSingle)(nil),  // 13: raftpb.ConfChangeSingle
+	(*ConfChangeV2)(nil),      // 14: raftpb.ConfChangeV2
 }
 var file_raft_proto_depIdxs = []int32{
 	0,  // 0: raftpb.Entry.Type:type_name -> raftpb.EntryType
-	10, // 1: raftpb.SnapshotMetadata.conf_state:type_name -> raftpb.ConfState
-	6,  // 2: raftpb.Snapshot.metadata:type_name -> raftpb.SnapshotMetadata
+	11, // 1: raftpb.SnapshotMetadata.conf_state:type_name -> raftpb.ConfState
+	7,  // 2: raftpb.Snapshot.metadata:type_name -> raftpb.SnapshotMetadata
 	1,  // 3: raftpb.Message.type:type_name -> raftpb.MessageType
 	4,  // 4: raftpb.Message.entries:type_name -> raftpb.Entry
-	7,  // 5: raftpb.Message.snapshot:type_name -> raftpb.Snapshot
-	8,  // 6: raftpb.Message.responses:type_name -> raftpb.Message
-	5,  // 7: raftpb.Message.stageEntries:type_name -> raftpb.StageEntry
+	8,  // 5: raftpb.Message.snapshot:type_name -> raftpb.Snapshot
+	9,  // 6: raftpb.Message.responses:type_name -> raftpb.Message
+	6,  // 7: raftpb.Message.stageEntries:type_name -> raftpb.StageEntry
 	3,  // 8: raftpb.ConfChange.type:type_name -> raftpb.ConfChangeType
 	3,  // 9: raftpb.ConfChangeSingle.type:type_name -> raftpb.ConfChangeType
 	2,  // 10: raftpb.ConfChangeV2.transition:type_name -> raftpb.ConfChangeTransition
-	12, // 11: raftpb.ConfChangeV2.changes:type_name -> raftpb.ConfChangeSingle
+	13, // 11: raftpb.ConfChangeV2.changes:type_name -> raftpb.ConfChangeSingle
 	12, // [12:12] is the sub-list for method output_type
 	12, // [12:12] is the sub-list for method input_type
 	12, // [12:12] is the sub-list for extension type_name
@@ -1351,7 +1414,7 @@ func file_raft_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_raft_proto_rawDesc), len(file_raft_proto_rawDesc)),
 			NumEnums:      4,
-			NumMessages:   10,
+			NumMessages:   11,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
