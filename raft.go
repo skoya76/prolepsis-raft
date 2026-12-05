@@ -294,7 +294,9 @@ type Config struct {
 	// Prolepsis enables Prolepsis. A leader nominates the proleptor of a
 	// coming term with an entry of type EntryNomination, and a term has no
 	// proleptor until its nomination is committed. Prolepsis requires PreVote
-	// and AsyncStorageWrites to be disabled. A leader nominates another
+	// and AsyncStorageWrites to be disabled. A request of the nominated
+	// proleptor is not held back for the CheckQuorum lease, since the leader
+	// nominated it. A leader nominates another
 	// proleptor for a later term when the nominee stops answering; that check
 	// runs with CheckQuorum.
 	Prolepsis bool
@@ -1165,7 +1167,7 @@ func (r *raft) Step(m *pb.Message) error {
 		// local message
 	case m.GetTerm() > r.Term:
 		if m.GetType() == pb.MsgVote || m.GetType() == pb.MsgPreVote || m.GetType() == pb.MsgRequestLeadership || m.GetType() == pb.MsgStageApp {
-			force := bytes.Equal(m.GetContext(), []byte(campaignTransfer))
+			force := bytes.Equal(m.GetContext(), []byte(campaignTransfer)) || r.isProleptorRequest(m)
 			inLease := r.checkQuorum && r.lead != None && r.electionElapsed < r.electionTimeout
 			if !force && inLease {
 				// If a server receives a RequestVote request within the minimum election timeout

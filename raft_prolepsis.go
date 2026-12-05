@@ -146,6 +146,14 @@ func (r *raft) readNominations() {
 	}
 }
 
+// isProleptorRequest reports whether m asks for leadership, or stages an entry,
+// for the term of m on behalf of the proleptor that is nominated for that term.
+func (r *raft) isProleptorRequest(m *pb.Message) bool {
+	t := m.GetType()
+	return (t == pb.MsgRequestLeadership || t == pb.MsgStageApp) && r.prolepsisEnabled() &&
+		r.proleptorOf(m.GetTerm()) == m.GetFrom()
+}
+
 // nominateNext nominates the voter after this server, in the order of IDs, as
 // the proleptor of the next term.
 func (r *raft) nominateNext() {
