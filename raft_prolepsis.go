@@ -396,7 +396,10 @@ func (r *raft) tickProleptor() {
 	if r.heartbeatElapsed >= r.heartbeatTimeout {
 		r.heartbeatElapsed = 0
 		last := lastLog(r.logView())
-		r.trk.Visit(func(id uint64, _ *tracker.Progress) {
+		r.trk.Visit(func(id uint64, pr *tracker.Progress) {
+			if pr.IsLearner {
+				return
+			}
 			if _, voted := r.trk.Votes[id]; !voted && id != r.id {
 				r.sendRequestLeadership(id, last)
 			}
@@ -506,7 +509,7 @@ func (r *raft) freshProposals() [][]byte {
 }
 
 func (r *raft) canStage() bool {
-	return r.prolepsisEnabled() && r.state == StateProleptor && r.Vote == r.id && r.trk.Votes[r.id]
+	return r.prolepsisEnabled() && r.state == StateProleptor && r.trk.Votes[r.id]
 }
 
 // stageValues adds one stage entry of the current term per value.
