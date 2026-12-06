@@ -40,10 +40,14 @@ var (
 type SoftState struct {
 	Lead      uint64 // must use atomic operations to access; keep 64-bit aligned.
 	RaftState StateType
+	// NextProleptor is the proleptor of the current nomination, or None.
+	// Applications return it to clients with the leader's id, so that clients
+	// send their requests to the leader and to NextProleptor.
+	NextProleptor uint64
 }
 
 func (a *SoftState) equal(b *SoftState) bool {
-	return a.Lead == b.Lead && a.RaftState == b.RaftState
+	return a.Lead == b.Lead && a.RaftState == b.RaftState && a.NextProleptor == b.NextProleptor
 }
 
 // Ready encapsulates the entries and messages that are ready to read,
