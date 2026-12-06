@@ -5,6 +5,8 @@ import (
 	"maps"
 	"slices"
 
+	"google.golang.org/protobuf/proto"
+
 	"go.etcd.io/raft/v3/quorum"
 	pb "go.etcd.io/raft/v3/raftpb"
 	"go.etcd.io/raft/v3/tracker"
@@ -19,7 +21,16 @@ type StageStorage interface {
 
 // prolepsis is the state of the raft struct that only Prolepsis uses.
 type prolepsis struct {
-	proleptorOf func(term uint64) uint64
+	prolepsisOn      bool
+	nomineeHeadStart int
+
+	// nominations maps a term to its nominated proleptor. It holds the first
+	// committed nomination of each term. nominationsRead is the highest log
+	// index that has been read for nominations.
+	nominations     map[uint64]uint64
+	nominationsRead uint64
+	// nominated is the latest nomination that this server made as leader.
+	nominated *pb.Nomination
 
 	// stageEntries holds the stage entries of this server in the order they
 	// were added. The entries before stageEntriesOffered were handed to the
@@ -55,13 +66,18 @@ type bufferedProposal struct {
 const defaultMaxBufferedProposals = 1024
 
 func (r *raft) initProlepsis(c *Config) {
-	r.proleptorOf = c.ProleptorOf
+	r.prolepsisOn = c.Prolepsis
+	r.nomineeHeadStart = c.NomineeHeadStart
+	if r.nomineeHeadStart == 0 {
+		r.nomineeHeadStart = max(1, c.ElectionTick/5)
+	}
+	r.nominations = map[uint64]uint64{}
 	r.proposalBufSize = c.MaxBufferedProposals
 	if r.proposalBufSize == 0 {
 		r.proposalBufSize = defaultMaxBufferedProposals
 	}
 	r.resetElectionStage()
-	if c.ProleptorOf == nil {
+	if !c.Prolepsis {
 		return
 	}
 	entries, err := c.Storage.(StageStorage).StageEntries()
@@ -82,21 +98,136 @@ func (r *raft) resetElectionStage() {
 // configuration is not joint; the super-quorum is not defined for a joint
 // configuration.
 func (r *raft) prolepsisEnabled() bool {
-	return r.proleptorOf != nil && len(r.trk.Config.Voters[1]) == 0
+	return r.prolepsisOn && len(r.trk.Config.Voters[1]) == 0
+}
+
+// proleptorOf returns the proleptor of term, or None if the term has none.
+func (r *raft) proleptorOf(term uint64) uint64 {
+	r.readNominations()
+	return r.nominations[term]
+}
+
+// readNominations records the nominations that were committed since the last
+// call, and forgets those of terms before the current one. A nomination counts only if it is for a term after the term of its
+// entry, and only the first one of a term counts.
+func (r *raft) readNominations() {
+	hi := r.raftLog.committed
+	lo := max(r.nominationsRead+1, r.raftLog.firstIndex())
+	if lo > hi {
+		r.nominationsRead = max(r.nominationsRead, hi)
+		return
+	}
+	ents, err := r.raftLog.slice(lo, hi+1, noLimit)
+	if err != nil {
+		r.logger.Panicf("unexpected error reading committed entries (%v)", err)
+	}
+	changed := false
+	for _, e := range ents {
+		if e.GetType() != pb.EntryNomination {
+			continue
+		}
+		var n pb.Nomination
+		if err := proto.Unmarshal(e.GetData(), &n); err != nil {
+			continue
+		}
+		if _, ok := r.nominations[n.GetTerm()]; !ok && n.GetTerm() > e.GetTerm() && n.GetProleptor() != None {
+			r.nominations[n.GetTerm()] = n.GetProleptor()
+			changed = true
+		}
+	}
+	r.nominationsRead = hi
+	if changed && r.state == StateFollower {
+		r.resetRandomizedElectionTimeout()
+	}
+	for t := range r.nominations {
+		if t < r.Term {
+			delete(r.nominations, t)
+		}
+	}
+}
+
+// isProleptorRequest reports whether m asks for leadership, or stages an entry,
+// for the term of m on behalf of the proleptor that is nominated for that term.
+func (r *raft) isProleptorRequest(m *pb.Message) bool {
+	t := m.GetType()
+	return (t == pb.MsgRequestLeadership || t == pb.MsgStageApp) && r.prolepsisEnabled() &&
+		r.proleptorOf(m.GetTerm()) == m.GetFrom()
+}
+
+// nominateNext nominates the voter after this server, in the order of IDs, as
+// the proleptor of the next term.
+func (r *raft) nominateNext() {
+	r.nominated = nil
+	if !r.prolepsisEnabled() {
+		return
+	}
+	ids := slices.Sorted(maps.Keys(r.voterIDs()))
+	i := slices.Index(ids, r.id)
+	if i < 0 || len(ids) < 2 {
+		return
+	}
+	r.nominate(r.Term+1, ids[(i+1)%len(ids)])
+}
+
+// renominate nominates the next voter that answered, after the nominee in the
+// order of IDs, as the proleptor of the term after the latest nomination of
+// this leader, if the nominee did not answer since the last check.
+func (r *raft) renominate() {
+	n := r.nominated
+	if !r.prolepsisEnabled() || n == nil {
+		return
+	}
+	if pr := r.trk.Progress[n.GetProleptor()]; pr != nil && pr.RecentActive {
+		return
+	}
+	ids := slices.Sorted(maps.Keys(r.voterIDs()))
+	i := slices.Index(ids, n.GetProleptor())
+	for k := 1; k < len(ids); k++ {
+		c := ids[(i+k+len(ids))%len(ids)]
+		if pr := r.trk.Progress[c]; c != r.id && c != n.GetProleptor() && pr != nil && pr.RecentActive {
+			r.nominate(n.GetTerm()+1, c)
+			return
+		}
+	}
+}
+
+func (r *raft) nominate(term, proleptor uint64) {
+	data, err := proto.Marshal(&pb.Nomination{Term: new(term), Proleptor: new(proleptor)})
+	if err != nil {
+		r.logger.Panicf("cannot encode a nomination (%v)", err)
+	}
+	if !r.appendEntry(&pb.Entry{Type: pb.EntryNomination.Enum(), Data: data}) {
+		r.logger.Warningf("%x dropped the nomination of %x for term %d", r.id, proleptor, term)
+		return
+	}
+	r.nominated = &pb.Nomination{Term: new(term), Proleptor: new(proleptor)}
 }
 
 func (r *raft) voterIDs() idSet { return r.trk.Voters.IDs() }
 
 func (r *raft) logView() logView { return raftLogView{r.raftLog} }
 
-// isProleptorForNextTerm reports whether this server campaigns as a proleptor
-// instead of as a candidate when its election timeout elapses.
-func (r *raft) isProleptorForNextTerm() bool {
-	return r.prolepsisEnabled() && r.state == StateFollower && r.proleptorOf(r.Term+1) == r.id
+// currentNomination returns the latest committed nomination for a term after
+// the current one, and None if there is none.
+func (r *raft) currentNomination() (term, proleptor uint64) {
+	r.readNominations()
+	for t, p := range r.nominations {
+		if t > r.Term && t > term {
+			term, proleptor = t, p
+		}
+	}
+	return term, proleptor
+}
+
+// isNominee reports whether this server campaigns as a proleptor instead of as
+// a candidate when its election timeout elapses.
+func (r *raft) isNominee() bool {
+	_, p := r.currentNomination()
+	return r.prolepsisEnabled() && r.state == StateFollower && p == r.id
 }
 
 func (r *raft) pastStageEntries(term uint64) []*pb.StageEntry {
-	return pastStageEntries(r.id, r.stageEntries, term, r.proleptorOf)
+	return pastStageEntries(r.id, r.stageEntries, term)
 }
 
 // reportedStageEntries returns the stage entries to attach to a response to a
@@ -184,23 +315,22 @@ func (r *raft) addStageEntry(e *pb.StageEntry) {
 	}
 }
 
-func (r *raft) becomeProleptor() {
+func (r *raft) becomeProleptor(term uint64) {
 	if r.state == StateLeader {
 		panic("invalid transition [leader -> proleptor]")
 	}
 	r.step = stepProleptor
-	r.reset(r.Term + 1)
+	r.reset(term)
 	r.resetElectionStage()
 	r.tick = r.tickProleptor
 	r.state = StateProleptor
 	r.logger.Infof("%x became proleptor at term %d", r.id, r.Term)
 }
 
-// campaignProleptor makes this server the proleptor of the next term and asks
-// every voter for leadership.
-func (r *raft) campaignProleptor() {
-	r.becomeProleptor()
-	term := r.Term
+// campaignProleptor makes this server the proleptor of term, which can be later
+// than the next term, and asks every voter for leadership.
+func (r *raft) campaignProleptor(term uint64) {
+	r.becomeProleptor(term)
 	last := lastLog(r.logView())
 	ids := slices.Sorted(maps.Keys(r.trk.Voters.IDs()))
 	for _, id := range ids {
@@ -281,7 +411,8 @@ func (r *raft) nextProleptor() uint64 {
 	if !r.prolepsisEnabled() {
 		return None
 	}
-	return r.proleptorOf(r.Term + 1)
+	_, p := r.currentNomination()
+	return p
 }
 
 // KeepAtNextProleptor, set as the Context of a MsgProp stepped into a Node,
@@ -354,6 +485,7 @@ func (r *raft) stageValues(values [][]byte) {
 			BaseIndex: new(last.index),
 			BaseTerm:  new(last.term),
 			Data:      v,
+			Proleptor: new(r.id),
 		})
 	}
 }
@@ -474,6 +606,7 @@ func (r *raft) handleStageApp(m *pb.Message) {
 		}
 	}
 	canAccept := e.GetTerm() == m.GetTerm() &&
+		e.GetProleptor() == m.GetFrom() &&
 		m.GetTerm() == r.Term &&
 		(r.Vote == None || r.Vote == m.GetFrom()) &&
 		r.proleptorOf(m.GetTerm()) == m.GetFrom() &&
@@ -522,7 +655,7 @@ func (r *raft) becomeLeaderFromCandidate() bool {
 		r.becomeLeader()
 		return true
 	}
-	entries := canonicalizableStageEntries(r.voterStageEntries, r.voterIDs(), r.proleptorOf)
+	entries := canonicalizableStageEntries(r.voterStageEntries, r.voterIDs())
 	if !isLogReadyForLeadership(r.logView(), entries) {
 		r.logger.Infof("%x cannot become leader at term %d: its log does not reach the base of the latest stage entry", r.id, r.Term)
 		return false

@@ -226,7 +226,7 @@ func isSuperQuorum(voters, s idSet) bool {
 func equalStageEntry(a, b *pb.StageEntry) bool {
 	return a.GetTerm() == b.GetTerm() && a.GetSeq() == b.GetSeq() &&
 		a.GetBaseIndex() == b.GetBaseIndex() && a.GetBaseTerm() == b.GetBaseTerm() &&
-		string(a.GetData()) == string(b.GetData())
+		string(a.GetData()) == string(b.GetData()) && a.GetProleptor() == b.GetProleptor()
 }
 
 func containsStageEntry(entries []*pb.StageEntry, e *pb.StageEntry) bool {
@@ -249,12 +249,12 @@ func unionStageEntries(a, b []*pb.StageEntry) []*pb.StageEntry {
 	return out
 }
 
-// pastStageEntries returns the stage entries of terms before term whose
-// proleptor is not self.
-func pastStageEntries(self uint64, entries []*pb.StageEntry, term uint64, proleptorOf func(uint64) uint64) []*pb.StageEntry {
+// pastStageEntries returns the stage entries of terms before term that self did
+// not create.
+func pastStageEntries(self uint64, entries []*pb.StageEntry, term uint64) []*pb.StageEntry {
 	var out []*pb.StageEntry
 	for _, e := range entries {
-		if e.GetTerm() < term && proleptorOf(e.GetTerm()) != self {
+		if e.GetTerm() < term && e.GetProleptor() != self {
 			out = append(out, e)
 		}
 	}
@@ -262,15 +262,15 @@ func pastStageEntries(self uint64, entries []*pb.StageEntry, term uint64, prolep
 }
 
 // stageEntryHolders returns the voters known to hold entry: those that
-// reported it and the proleptor of its term.
-func stageEntryHolders(reported map[uint64][]*pb.StageEntry, voters idSet, entry *pb.StageEntry, proleptorOf func(uint64) uint64) idSet {
+// reported it and the server that created it.
+func stageEntryHolders(reported map[uint64][]*pb.StageEntry, voters idSet, entry *pb.StageEntry) idSet {
 	out := idSet{}
 	for j := range voters {
 		if containsStageEntry(reported[j], entry) {
 			out[j] = struct{}{}
 		}
 	}
-	if p := proleptorOf(entry.GetTerm()); voters.has(p) {
+	if p := entry.GetProleptor(); voters.has(p) {
 		out[p] = struct{}{}
 	}
 	return out
@@ -278,14 +278,14 @@ func stageEntryHolders(reported map[uint64][]*pb.StageEntry, voters idSet, entry
 
 // canonicalizableStageEntries returns the reported stage entries that a quorum
 // of voters holds.
-func canonicalizableStageEntries(reported map[uint64][]*pb.StageEntry, voters idSet, proleptorOf func(uint64) uint64) []*pb.StageEntry {
+func canonicalizableStageEntries(reported map[uint64][]*pb.StageEntry, voters idSet) []*pb.StageEntry {
 	var all []*pb.StageEntry
 	for j := range voters {
 		all = unionStageEntries(all, reported[j])
 	}
 	var out []*pb.StageEntry
 	for _, entry := range all {
-		if isQuorum(voters, stageEntryHolders(reported, voters, entry, proleptorOf)) {
+		if isQuorum(voters, stageEntryHolders(reported, voters, entry)) {
 			out = append(out, entry)
 		}
 	}

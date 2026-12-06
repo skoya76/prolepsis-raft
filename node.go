@@ -80,7 +80,7 @@ type Ready struct {
 	Entries []*pb.Entry
 
 	// StageEntries specifies the stage entries to be saved to stable storage
-	// BEFORE Messages are sent. It is only used with Config.ProleptorOf.
+	// BEFORE Messages are sent. It is only used with Config.Prolepsis.
 	StageEntries []*pb.StageEntry
 
 	// StageDropThrough, if not zero, specifies that the stage entries of all

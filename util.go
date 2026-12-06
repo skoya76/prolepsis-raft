@@ -256,6 +256,13 @@ func DescribeEntry(e *pb.Entry, f EntryFormatter) string {
 		} else {
 			formatted = formatConfChange(cc)
 		}
+	case pb.EntryNomination:
+		n := &pb.Nomination{}
+		if err := proto.Unmarshal(e.GetData(), n); err != nil {
+			formatted = err.Error()
+		} else {
+			formatted = fmt.Sprintf("term=%d proleptor=%x", n.GetTerm(), n.GetProleptor())
+		}
 	}
 	if formatted != "" {
 		formatted = " " + formatted

@@ -291,11 +291,21 @@ type Config struct {
 	// raft state tracer
 	TraceLogger TraceLogger
 
-	// ProleptorOf enables Prolepsis when non-nil. It returns the server that is
-	// the proleptor of a term. It must return the same value on every server,
-	// and must not change over time. Prolepsis requires PreVote and
-	// AsyncStorageWrites to be disabled.
-	ProleptorOf func(term uint64) uint64
+	// Prolepsis enables Prolepsis. A leader nominates the proleptor of a
+	// coming term with an entry of type EntryNomination, and a term has no
+	// proleptor until its nomination is committed. Prolepsis requires PreVote
+	// and AsyncStorageWrites to be disabled. A request of the nominated
+	// proleptor is not held back for the CheckQuorum lease, since the leader
+	// nominated it. A leader nominates another
+	// proleptor for a later term when the nominee stops answering; that check
+	// runs with CheckQuorum.
+	Prolepsis bool
+
+	// NomineeHeadStart is the number of ticks by which the nominated proleptor
+	// times out before the other followers. Zero means a fifth of
+	// ElectionTick, and at least one tick. It should cover the time that a
+	// proleptor needs to win leadership, a few round trips.
+	NomineeHeadStart int
 
 	// MaxBufferedProposals bounds the client requests that the next proleptor
 	// keeps while it is a follower. Zero means 1024. The next proleptor keeps
@@ -354,20 +364,23 @@ func (c *Config) validate() error {
 		return errors.New("CheckQuorum must be enabled when ReadOnlyOption is ReadOnlyLeaseBased")
 	}
 
-	if c.ProleptorOf != nil {
+	if c.Prolepsis {
 		if c.PreVote {
-			return errors.New("PreVote cannot be enabled together with ProleptorOf")
+			return errors.New("PreVote cannot be enabled together with Prolepsis")
 		}
 		if c.AsyncStorageWrites {
-			return errors.New("AsyncStorageWrites cannot be enabled together with ProleptorOf")
+			return errors.New("AsyncStorageWrites cannot be enabled together with Prolepsis")
 		}
 		if c.MaxBufferedProposals < 0 {
 			return errors.New("MaxBufferedProposals must not be negative")
 		}
+		if c.NomineeHeadStart < 0 {
+			return errors.New("NomineeHeadStart must not be negative")
+		}
 		// Without persistent stage entries, a committed entry can be lost on
 		// restart.
 		if _, ok := c.Storage.(StageStorage); !ok {
-			return errors.New("Storage must implement StageStorage when ProleptorOf is set")
+			return errors.New("Storage must implement StageStorage when Prolepsis is set")
 		}
 	}
 
@@ -890,6 +903,7 @@ func (r *raft) appendEntry(es ...*pb.Entry) (accepted bool) {
 func (r *raft) tickElection() {
 	r.electionElapsed++
 	r.proposalClock++
+	r.readNominations()
 
 	if r.promotable() && r.pastElectionTimeout() {
 		r.electionElapsed = 0
@@ -1014,6 +1028,7 @@ func (r *raft) becomeLeader() {
 	// so the preceding log append does not count against the uncommitted log
 	// quota of the new leader. In other words, after the call to appendEntry,
 	// r.uncommittedSize is still 0.
+	r.nominateNext()
 	r.logger.Infof("%x became leader at term %d", r.id, r.Term)
 }
 
@@ -1033,8 +1048,9 @@ func (r *raft) hup(t CampaignType) {
 	}
 
 	r.logger.Infof("%x is starting a new election at term %d", r.id, r.Term)
-	if t == campaignElection && r.isProleptorForNextTerm() {
-		r.campaignProleptor()
+	if t == campaignElection && r.isNominee() {
+		term, _ := r.currentNomination()
+		r.campaignProleptor(term)
 		return
 	}
 	r.campaign(t)
@@ -1151,7 +1167,7 @@ func (r *raft) Step(m *pb.Message) error {
 		// local message
 	case m.GetTerm() > r.Term:
 		if m.GetType() == pb.MsgVote || m.GetType() == pb.MsgPreVote || m.GetType() == pb.MsgRequestLeadership || m.GetType() == pb.MsgStageApp {
-			force := bytes.Equal(m.GetContext(), []byte(campaignTransfer))
+			force := bytes.Equal(m.GetContext(), []byte(campaignTransfer)) || r.isProleptorRequest(m)
 			inLease := r.checkQuorum && r.lead != None && r.electionElapsed < r.electionTimeout
 			if !force && inLease {
 				// If a server receives a RequestVote request within the minimum election timeout
@@ -1342,6 +1358,9 @@ func stepLeader(r *raft, m *pb.Message) error {
 		if !r.trk.QuorumActive() {
 			r.logger.Warningf("%x stepped down to follower since quorum is not active", r.id)
 			r.becomeFollower(r.Term, None)
+		}
+		if r.state == StateLeader {
+			r.renominate()
 		}
 		// Mark everyone (but ourselves) as inactive in preparation for the next
 		// CheckQuorum.
@@ -1783,7 +1802,7 @@ func stepFollower(r *raft, m *pb.Message) error {
 	case pb.MsgProp:
 		// The client also sent this request to the leader, so forwarding it
 		// would log it twice.
-		if (r.disableProposalForwarding || IsKeptAtNextProleptor(m)) && r.isProleptorForNextTerm() {
+		if (r.disableProposalForwarding || IsKeptAtNextProleptor(m)) && r.isNominee() {
 			return r.bufferProposal(m)
 		}
 		if r.lead == None {
@@ -2124,13 +2143,13 @@ func (r *raft) pastElectionTimeout() bool {
 func (r *raft) resetRandomizedElectionTimeout() {
 	// With Prolepsis, the proleptor of the next term times out first, so that a
 	// failover goes through the fast path; the others wait for it.
-	if r.prolepsisEnabled() && r.proleptorOf(r.Term+1) == r.id {
+	if _, p := r.currentNomination(); r.prolepsisEnabled() && p == r.id {
 		r.randomizedElectionTimeout = r.electionTimeout
 		return
 	}
 	r.randomizedElectionTimeout = r.electionTimeout + globalRand.Intn(r.electionTimeout)
 	if r.prolepsisEnabled() {
-		r.randomizedElectionTimeout += r.electionTimeout
+		r.randomizedElectionTimeout += r.nomineeHeadStart
 	}
 }
 
