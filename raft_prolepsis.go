@@ -105,14 +105,17 @@ func (r *raft) prolepsisEnabled() bool {
 
 // proleptorOf returns the proleptor of term, or None if the term has none.
 func (r *raft) proleptorOf(term uint64) uint64 {
-	r.readNominations()
 	return r.nominations[term]
 }
 
-// readNominations records the nominations that were committed since the last
-// call, and forgets those of terms before the current one. A nomination counts only if it is for a term after the term of its
-// entry, and only the first one of a term counts.
-func (r *raft) readNominations() {
+// updateNominations records the nominations that were committed since the last
+// call. A nomination counts only if it is for the current or a later term and
+// after the term of its entry, and only the first one of a term counts. It runs
+// wherever the commit index can advance: at the end of Step, and at start-up.
+func (r *raft) updateNominations() {
+	if !r.prolepsisOn {
+		return
+	}
 	hi := r.raftLog.committed
 	lo := max(r.nominationsRead+1, r.raftLog.firstIndex())
 	if lo > hi {
@@ -132,8 +135,9 @@ func (r *raft) readNominations() {
 		if err := proto.Unmarshal(e.GetData(), &n); err != nil {
 			continue
 		}
-		if _, ok := r.nominations[n.GetTerm()]; !ok && n.GetTerm() > e.GetTerm() && n.GetProleptor() != None {
-			r.nominations[n.GetTerm()] = n.GetProleptor()
+		t := n.GetTerm()
+		if _, ok := r.nominations[t]; !ok && t >= r.Term && t > e.GetTerm() && n.GetProleptor() != None {
+			r.nominations[t] = n.GetProleptor()
 			changed = true
 		}
 	}
@@ -141,6 +145,10 @@ func (r *raft) readNominations() {
 	if changed && r.state == StateFollower {
 		r.resetRandomizedElectionTimeout()
 	}
+}
+
+// forgetNominations drops the nominations of terms before the current one.
+func (r *raft) forgetNominations() {
 	for t := range r.nominations {
 		if t < r.Term {
 			delete(r.nominations, t)
@@ -222,7 +230,6 @@ func (r *raft) logView() logView { return raftLogView{r.raftLog} }
 // currentNomination returns the latest committed nomination for a term after
 // the current one, and None if there is none.
 func (r *raft) currentNomination() (term, proleptor uint64) {
-	r.readNominations()
 	for t, p := range r.nominations {
 		if t > r.Term && t > term {
 			term, proleptor = t, p

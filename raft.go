@@ -534,6 +534,7 @@ func newRaft(c *Config) *raft {
 	if c.Applied > 0 {
 		raftlog.appliedTo(c.Applied, 0 /* size */)
 	}
+	r.updateNominations()
 	r.becomeFollower(r.Term, None)
 
 	var nodesStrs []string
@@ -834,6 +835,7 @@ func (r *raft) reset(term uint64) {
 	if r.Term != term {
 		r.Term = term
 		r.Vote = None
+		r.forgetNominations()
 	}
 	r.lead = None
 
@@ -903,7 +905,6 @@ func (r *raft) appendEntry(es ...*pb.Entry) (accepted bool) {
 func (r *raft) tickElection() {
 	r.electionElapsed++
 	r.proposalClock++
-	r.readNominations()
 
 	if r.promotable() && r.pastElectionTimeout() {
 		r.electionElapsed = 0
@@ -1160,6 +1161,7 @@ func (r *raft) Step(m *pb.Message) error {
 		return errors.New("nil message")
 	}
 	traceReceiveMessage(r, m)
+	defer r.updateNominations()
 
 	// Handle the message term, which may result in our stepping down to a follower.
 	switch {
