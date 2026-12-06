@@ -157,11 +157,15 @@ func (r *raft) forgetNominations() {
 }
 
 // isProleptorRequest reports whether m asks for leadership, or stages an entry,
-// for the term of m on behalf of the proleptor that is nominated for that term.
+// on behalf of the proleptor of the nomination in force, for the term of that
+// nomination. A proleptor that the leader has replaced is not exempt.
 func (r *raft) isProleptorRequest(m *pb.Message) bool {
 	t := m.GetType()
-	return (t == pb.MsgRequestLeadership || t == pb.MsgStageApp) && r.prolepsisEnabled() &&
-		r.proleptorOf(m.GetTerm()) == m.GetFrom()
+	if (t != pb.MsgRequestLeadership && t != pb.MsgStageApp) || !r.prolepsisEnabled() {
+		return false
+	}
+	term, proleptor := r.currentNomination()
+	return m.GetTerm() == term && m.GetFrom() == proleptor
 }
 
 // nextVoter returns the first voter that is eligible, going around the voters in
