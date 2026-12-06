@@ -171,7 +171,7 @@ func (r *raft) isProleptorRequest(m *pb.Message) bool {
 // nextVoter returns the first voter that is eligible, going around the voters in
 // the order of their IDs from the one after the given ID, or None.
 func (r *raft) nextVoter(after uint64, eligible func(id uint64) bool) uint64 {
-	ids := slices.Sorted(maps.Keys(r.voterIDs()))
+	ids := r.sortedVoterIDs()
 	i := slices.Index(ids, after)
 	for k := 1; k <= len(ids); k++ {
 		if id := ids[(i+k+len(ids))%len(ids)]; id != after && eligible(id) {
@@ -239,6 +239,8 @@ func (r *raft) nominate(term, proleptor uint64) {
 }
 
 func (r *raft) voterIDs() idSet { return r.trk.Voters.IDs() }
+
+func (r *raft) sortedVoterIDs() []uint64 { return slices.Sorted(maps.Keys(r.voterIDs())) }
 
 func (r *raft) logView() logView { return raftLogView{r.raftLog} }
 
@@ -366,8 +368,7 @@ func (r *raft) becomeProleptor(term uint64) {
 func (r *raft) campaignProleptor(term uint64) {
 	r.becomeProleptor(term)
 	last := lastLog(r.logView())
-	ids := slices.Sorted(maps.Keys(r.trk.Voters.IDs()))
-	for _, id := range ids {
+	for _, id := range r.sortedVoterIDs() {
 		if id == r.id {
 			// The proleptor votes for itself only if its log passes the same
 			// check against its past stage entries that a voter applies.
@@ -562,6 +563,10 @@ func (r *raft) proposeStage(m *pb.Message) error {
 	return nil
 }
 
+func (r *raft) sendStageEntry(to uint64, e *pb.StageEntry) {
+	r.send(&pb.Message{To: new(to), Type: pb.MsgStageApp.Enum(), StageEntries: []*pb.StageEntry{e}})
+}
+
 // sendStageApp sends to the stage entries of the current term that it has not
 // been sent yet, up to MaxInflightMsgs entries past the last one it accepted.
 // The receiver accepts only the next seq; a tick resends the first missing one.
@@ -574,7 +579,7 @@ func (r *raft) sendStageApp(to uint64) {
 	limit := match + uint64(max(r.trk.MaxInflight, 1))
 	for _, e := range stageEntriesOfTerm(r.stageEntries, r.Term) {
 		if e.GetSeq() > sent && e.GetSeq() <= limit {
-			r.send(&pb.Message{To: new(to), Type: pb.MsgStageApp.Enum(), StageEntries: []*pb.StageEntry{e}})
+			r.sendStageEntry(to, e)
 			sent = e.GetSeq()
 		}
 	}
@@ -591,7 +596,7 @@ func (r *raft) resendStageApp(to uint64) {
 	r.stageSent[to] = match
 	for _, e := range stageEntriesOfTerm(r.stageEntries, r.Term) {
 		if e.GetSeq() == match+1 {
-			r.send(&pb.Message{To: new(to), Type: pb.MsgStageApp.Enum(), StageEntries: []*pb.StageEntry{e}})
+			r.sendStageEntry(to, e)
 			r.stageSent[to] = e.GetSeq()
 			return
 		}
