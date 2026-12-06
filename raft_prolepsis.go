@@ -164,6 +164,19 @@ func (r *raft) isProleptorRequest(m *pb.Message) bool {
 		r.proleptorOf(m.GetTerm()) == m.GetFrom()
 }
 
+// nextVoter returns the first voter that is eligible, going around the voters in
+// the order of their IDs from the one after the given ID, or None.
+func (r *raft) nextVoter(after uint64, eligible func(id uint64) bool) uint64 {
+	ids := slices.Sorted(maps.Keys(r.voterIDs()))
+	i := slices.Index(ids, after)
+	for k := 1; k <= len(ids); k++ {
+		if id := ids[(i+k+len(ids))%len(ids)]; id != after && eligible(id) {
+			return id
+		}
+	}
+	return None
+}
+
 // nominateNext nominates the voter after this server, in the order of IDs, as
 // the proleptor of the next term.
 func (r *raft) nominateNext() {
@@ -171,12 +184,9 @@ func (r *raft) nominateNext() {
 	if !r.prolepsisEnabled() {
 		return
 	}
-	ids := slices.Sorted(maps.Keys(r.voterIDs()))
-	i := slices.Index(ids, r.id)
-	if i < 0 || len(ids) < 2 {
-		return
+	if id := r.nextVoter(r.id, func(uint64) bool { return true }); id != None {
+		r.nominate(r.Term+1, id)
 	}
-	r.nominate(r.Term+1, ids[(i+1)%len(ids)])
 }
 
 // renominate nominates the next voter that answered, after the nominee in the
@@ -197,18 +207,19 @@ func (r *raft) renominate() {
 		r.nominateNext()
 		return
 	}
-	if pr := r.trk.Progress[nominee]; nominee != r.id && pr != nil && pr.RecentActive {
+	if nominee != r.id && r.isRecentlyActive(nominee) {
 		return
 	}
-	ids := slices.Sorted(maps.Keys(r.voterIDs()))
-	i := slices.Index(ids, nominee)
-	for k := 1; k < len(ids); k++ {
-		c := ids[(i+k+len(ids))%len(ids)]
-		if pr := r.trk.Progress[c]; c != r.id && c != nominee && pr != nil && pr.RecentActive {
-			r.nominate(term+1, c)
-			return
-		}
+	next := r.nextVoter(nominee, func(id uint64) bool { return id != r.id && r.isRecentlyActive(id) })
+	if next != None {
+		r.nominate(term+1, next)
 	}
+}
+
+// isRecentlyActive reports whether the leader heard from id since its last check.
+func (r *raft) isRecentlyActive(id uint64) bool {
+	pr := r.trk.Progress[id]
+	return pr != nil && pr.RecentActive
 }
 
 func (r *raft) nominate(term, proleptor uint64) {
