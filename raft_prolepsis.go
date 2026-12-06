@@ -29,7 +29,9 @@ type prolepsis struct {
 	// index that has been read for nominations.
 	nominations     map[uint64]uint64
 	nominationsRead uint64
-	// nominated is the latest nomination that this server made as leader.
+	// nominated is the latest nomination that this server appended as leader. It
+	// may not be in force, since it can be uncommitted or can name a term that
+	// already has a nomination.
 	nominated *pb.Nomination
 
 	// stageEntries holds the stage entries of this server in the order they
@@ -170,22 +172,32 @@ func (r *raft) nominateNext() {
 }
 
 // renominate nominates the next voter that answered, after the nominee in the
-// order of IDs, as the proleptor of the term after the latest nomination of
-// this leader, if the nominee did not answer since the last check.
+// order of IDs, as the proleptor of the term after the nomination in force, if
+// the nominee did not answer since the last check. The nomination in force is
+// the latest committed one, or a later one that this leader appended and that
+// is not committed yet. A nomination of this leader for a term that already has
+// one does not count, since the first one of a term is the one in force.
 func (r *raft) renominate() {
-	n := r.nominated
-	if !r.prolepsisEnabled() || n == nil {
+	if !r.prolepsisEnabled() {
 		return
 	}
-	if pr := r.trk.Progress[n.GetProleptor()]; pr != nil && pr.RecentActive {
+	term, nominee := r.currentNomination()
+	if n := r.nominated; n != nil && n.GetTerm() > term {
+		term, nominee = n.GetTerm(), n.GetProleptor()
+	}
+	if term == 0 {
+		r.nominateNext()
+		return
+	}
+	if pr := r.trk.Progress[nominee]; nominee != r.id && pr != nil && pr.RecentActive {
 		return
 	}
 	ids := slices.Sorted(maps.Keys(r.voterIDs()))
-	i := slices.Index(ids, n.GetProleptor())
+	i := slices.Index(ids, nominee)
 	for k := 1; k < len(ids); k++ {
 		c := ids[(i+k+len(ids))%len(ids)]
-		if pr := r.trk.Progress[c]; c != r.id && c != n.GetProleptor() && pr != nil && pr.RecentActive {
-			r.nominate(n.GetTerm()+1, c)
+		if pr := r.trk.Progress[c]; c != r.id && c != nominee && pr != nil && pr.RecentActive {
+			r.nominate(term+1, c)
 			return
 		}
 	}
