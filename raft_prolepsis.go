@@ -105,14 +105,17 @@ func (r *raft) prolepsisEnabled() bool {
 
 // proleptorOf returns the proleptor of term, or None if the term has none.
 func (r *raft) proleptorOf(term uint64) uint64 {
-	r.readNominations()
 	return r.nominations[term]
 }
 
-// readNominations records the nominations that were committed since the last
-// call, and forgets those of terms before the current one. A nomination counts only if it is for a term after the term of its
-// entry, and only the first one of a term counts.
-func (r *raft) readNominations() {
+// updateNominations records the nominations that were committed since the last
+// call. A nomination counts only if it is for the current or a later term and
+// after the term of its entry, and only the first one of a term counts. It runs
+// wherever the commit index can advance: at the end of Step, and at start-up.
+func (r *raft) updateNominations() {
+	if !r.prolepsisOn {
+		return
+	}
 	hi := r.raftLog.committed
 	lo := max(r.nominationsRead+1, r.raftLog.firstIndex())
 	if lo > hi {
@@ -132,8 +135,9 @@ func (r *raft) readNominations() {
 		if err := proto.Unmarshal(e.GetData(), &n); err != nil {
 			continue
 		}
-		if _, ok := r.nominations[n.GetTerm()]; !ok && n.GetTerm() > e.GetTerm() && n.GetProleptor() != None {
-			r.nominations[n.GetTerm()] = n.GetProleptor()
+		t := n.GetTerm()
+		if _, ok := r.nominations[t]; !ok && t >= r.Term && t > e.GetTerm() && n.GetProleptor() != None {
+			r.nominations[t] = n.GetProleptor()
 			changed = true
 		}
 	}
@@ -141,6 +145,10 @@ func (r *raft) readNominations() {
 	if changed && r.state == StateFollower {
 		r.resetRandomizedElectionTimeout()
 	}
+}
+
+// forgetNominations drops the nominations of terms before the current one.
+func (r *raft) forgetNominations() {
 	for t := range r.nominations {
 		if t < r.Term {
 			delete(r.nominations, t)
@@ -149,11 +157,28 @@ func (r *raft) readNominations() {
 }
 
 // isProleptorRequest reports whether m asks for leadership, or stages an entry,
-// for the term of m on behalf of the proleptor that is nominated for that term.
+// on behalf of the proleptor of the nomination in force, for the term of that
+// nomination. A proleptor that the leader has replaced is not exempt.
 func (r *raft) isProleptorRequest(m *pb.Message) bool {
 	t := m.GetType()
-	return (t == pb.MsgRequestLeadership || t == pb.MsgStageApp) && r.prolepsisEnabled() &&
-		r.proleptorOf(m.GetTerm()) == m.GetFrom()
+	if (t != pb.MsgRequestLeadership && t != pb.MsgStageApp) || !r.prolepsisEnabled() {
+		return false
+	}
+	term, proleptor := r.currentNomination()
+	return m.GetTerm() == term && m.GetFrom() == proleptor
+}
+
+// nextVoter returns the first voter that is eligible, going around the voters in
+// the order of their IDs from the one after the given ID, or None.
+func (r *raft) nextVoter(after uint64, eligible func(id uint64) bool) uint64 {
+	ids := r.sortedVoterIDs()
+	i := slices.Index(ids, after)
+	for k := 1; k <= len(ids); k++ {
+		if id := ids[(i+k+len(ids))%len(ids)]; id != after && eligible(id) {
+			return id
+		}
+	}
+	return None
 }
 
 // nominateNext nominates the voter after this server, in the order of IDs, as
@@ -163,12 +188,9 @@ func (r *raft) nominateNext() {
 	if !r.prolepsisEnabled() {
 		return
 	}
-	ids := slices.Sorted(maps.Keys(r.voterIDs()))
-	i := slices.Index(ids, r.id)
-	if i < 0 || len(ids) < 2 {
-		return
+	if id := r.nextVoter(r.id, func(uint64) bool { return true }); id != None {
+		r.nominate(r.Term+1, id)
 	}
-	r.nominate(r.Term+1, ids[(i+1)%len(ids)])
 }
 
 // renominate nominates the next voter that answered, after the nominee in the
@@ -189,18 +211,19 @@ func (r *raft) renominate() {
 		r.nominateNext()
 		return
 	}
-	if pr := r.trk.Progress[nominee]; nominee != r.id && pr != nil && pr.RecentActive {
+	if nominee != r.id && r.isRecentlyActive(nominee) {
 		return
 	}
-	ids := slices.Sorted(maps.Keys(r.voterIDs()))
-	i := slices.Index(ids, nominee)
-	for k := 1; k < len(ids); k++ {
-		c := ids[(i+k+len(ids))%len(ids)]
-		if pr := r.trk.Progress[c]; c != r.id && c != nominee && pr != nil && pr.RecentActive {
-			r.nominate(term+1, c)
-			return
-		}
+	next := r.nextVoter(nominee, func(id uint64) bool { return id != r.id && r.isRecentlyActive(id) })
+	if next != None {
+		r.nominate(term+1, next)
 	}
+}
+
+// isRecentlyActive reports whether the leader heard from id since its last check.
+func (r *raft) isRecentlyActive(id uint64) bool {
+	pr := r.trk.Progress[id]
+	return pr != nil && pr.RecentActive
 }
 
 func (r *raft) nominate(term, proleptor uint64) {
@@ -217,12 +240,13 @@ func (r *raft) nominate(term, proleptor uint64) {
 
 func (r *raft) voterIDs() idSet { return r.trk.Voters.IDs() }
 
+func (r *raft) sortedVoterIDs() []uint64 { return slices.Sorted(maps.Keys(r.voterIDs())) }
+
 func (r *raft) logView() logView { return raftLogView{r.raftLog} }
 
 // currentNomination returns the latest committed nomination for a term after
 // the current one, and None if there is none.
 func (r *raft) currentNomination() (term, proleptor uint64) {
-	r.readNominations()
 	for t, p := range r.nominations {
 		if t > r.Term && t > term {
 			term, proleptor = t, p
@@ -344,8 +368,7 @@ func (r *raft) becomeProleptor(term uint64) {
 func (r *raft) campaignProleptor(term uint64) {
 	r.becomeProleptor(term)
 	last := lastLog(r.logView())
-	ids := slices.Sorted(maps.Keys(r.trk.Voters.IDs()))
-	for _, id := range ids {
+	for _, id := range r.sortedVoterIDs() {
 		if id == r.id {
 			// The proleptor votes for itself only if its log passes the same
 			// check against its past stage entries that a voter applies.
@@ -374,7 +397,10 @@ func (r *raft) tickProleptor() {
 	if r.heartbeatElapsed >= r.heartbeatTimeout {
 		r.heartbeatElapsed = 0
 		last := lastLog(r.logView())
-		r.trk.Visit(func(id uint64, _ *tracker.Progress) {
+		r.trk.Visit(func(id uint64, pr *tracker.Progress) {
+			if pr.IsLearner {
+				return
+			}
 			if _, voted := r.trk.Votes[id]; !voted && id != r.id {
 				r.sendRequestLeadership(id, last)
 			}
@@ -484,7 +510,7 @@ func (r *raft) freshProposals() [][]byte {
 }
 
 func (r *raft) canStage() bool {
-	return r.prolepsisEnabled() && r.state == StateProleptor && r.Vote == r.id && r.trk.Votes[r.id]
+	return r.prolepsisEnabled() && r.state == StateProleptor && r.trk.Votes[r.id]
 }
 
 // stageValues adds one stage entry of the current term per value.
@@ -537,6 +563,10 @@ func (r *raft) proposeStage(m *pb.Message) error {
 	return nil
 }
 
+func (r *raft) sendStageEntry(to uint64, e *pb.StageEntry) {
+	r.send(&pb.Message{To: new(to), Type: pb.MsgStageApp.Enum(), StageEntries: []*pb.StageEntry{e}})
+}
+
 // sendStageApp sends to the stage entries of the current term that it has not
 // been sent yet, up to MaxInflightMsgs entries past the last one it accepted.
 // The receiver accepts only the next seq; a tick resends the first missing one.
@@ -549,7 +579,7 @@ func (r *raft) sendStageApp(to uint64) {
 	limit := match + uint64(max(r.trk.MaxInflight, 1))
 	for _, e := range stageEntriesOfTerm(r.stageEntries, r.Term) {
 		if e.GetSeq() > sent && e.GetSeq() <= limit {
-			r.send(&pb.Message{To: new(to), Type: pb.MsgStageApp.Enum(), StageEntries: []*pb.StageEntry{e}})
+			r.sendStageEntry(to, e)
 			sent = e.GetSeq()
 		}
 	}
@@ -566,7 +596,7 @@ func (r *raft) resendStageApp(to uint64) {
 	r.stageSent[to] = match
 	for _, e := range stageEntriesOfTerm(r.stageEntries, r.Term) {
 		if e.GetSeq() == match+1 {
-			r.send(&pb.Message{To: new(to), Type: pb.MsgStageApp.Enum(), StageEntries: []*pb.StageEntry{e}})
+			r.sendStageEntry(to, e)
 			r.stageSent[to] = e.GetSeq()
 			return
 		}

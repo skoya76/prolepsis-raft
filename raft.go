@@ -293,12 +293,11 @@ type Config struct {
 
 	// Prolepsis enables Prolepsis. A leader nominates the proleptor of a
 	// coming term with an entry of type EntryNomination, and a term has no
-	// proleptor until its nomination is committed. Prolepsis requires PreVote
-	// and AsyncStorageWrites to be disabled. A request of the nominated
-	// proleptor is not held back for the CheckQuorum lease, since the leader
-	// nominated it. A leader nominates another
-	// proleptor for a later term when the nominee stops answering; that check
-	// runs with CheckQuorum.
+	// proleptor until its nomination is committed. When the nominee stops
+	// answering, the leader nominates another proleptor for a later term; that
+	// check runs with CheckQuorum. A request of the nominated proleptor is not
+	// held back for the CheckQuorum lease, since the leader nominated it.
+	// Prolepsis requires PreVote and AsyncStorageWrites to be disabled.
 	Prolepsis bool
 
 	// NomineeHeadStart is the number of ticks by which the nominated proleptor
@@ -309,9 +308,8 @@ type Config struct {
 
 	// MaxBufferedProposals bounds the client requests that the next proleptor
 	// keeps while it is a follower. Zero means 1024. The next proleptor keeps
-	// the requests marked with KeepAtNextProleptor, and all requests with
-	// DisableProposalForwarding; Propose returns nil for them. A kept
-	// request can still be lost (the buffer is full, it is too old, or the
+	// the requests marked with KeepAtNextProleptor; Propose returns nil for
+	// them. A kept request can still be lost (the buffer is full, it is too old, or the
 	// proleptor fails to win), so a client must wait for the committed result
 	// and retry with the same request id.
 	MaxBufferedProposals int
@@ -534,6 +532,7 @@ func newRaft(c *Config) *raft {
 	if c.Applied > 0 {
 		raftlog.appliedTo(c.Applied, 0 /* size */)
 	}
+	r.updateNominations()
 	r.becomeFollower(r.Term, None)
 
 	var nodesStrs []string
@@ -549,7 +548,9 @@ func newRaft(c *Config) *raft {
 
 func (r *raft) hasLeader() bool { return r.lead != None }
 
-func (r *raft) softState() SoftState { return SoftState{Lead: r.lead, RaftState: r.state} }
+func (r *raft) softState() SoftState {
+	return SoftState{Lead: r.lead, RaftState: r.state, NextProleptor: r.nextProleptor()}
+}
 
 func (r *raft) hardState() *pb.HardState {
 	return &pb.HardState{
@@ -834,6 +835,7 @@ func (r *raft) reset(term uint64) {
 	if r.Term != term {
 		r.Term = term
 		r.Vote = None
+		r.forgetNominations()
 	}
 	r.lead = None
 
@@ -903,7 +905,6 @@ func (r *raft) appendEntry(es ...*pb.Entry) (accepted bool) {
 func (r *raft) tickElection() {
 	r.electionElapsed++
 	r.proposalClock++
-	r.readNominations()
 
 	if r.promotable() && r.pastElectionTimeout() {
 		r.electionElapsed = 0
@@ -1160,6 +1161,7 @@ func (r *raft) Step(m *pb.Message) error {
 		return errors.New("nil message")
 	}
 	traceReceiveMessage(r, m)
+	defer r.updateNominations()
 
 	// Handle the message term, which may result in our stepping down to a follower.
 	switch {
@@ -1802,7 +1804,7 @@ func stepFollower(r *raft, m *pb.Message) error {
 	case pb.MsgProp:
 		// The client also sent this request to the leader, so forwarding it
 		// would log it twice.
-		if (r.disableProposalForwarding || IsKeptAtNextProleptor(m)) && r.isNominee() {
+		if IsKeptAtNextProleptor(m) && r.isNominee() {
 			return r.bufferProposal(m)
 		}
 		if r.lead == None {
